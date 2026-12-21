@@ -38,9 +38,9 @@ class PhoneTest(DacxTest):
         self._next_id = 0
 
     def connect(self, **kwargs):
-        ws = connect(f"ws://127.0.0.1:{self.server.port}", open_timeout=5, **kwargs)
-        self.addCleanup(ws.close)
-        return ws
+        # Entered as a context manager: websockets 17 warns when it is not.
+        return self.enterContext(
+            connect(f"ws://127.0.0.1:{self.server.port}", open_timeout=5, **kwargs))
 
     def send(self, ws, msg: dict) -> dict:
         ws.send(json.dumps(msg))
