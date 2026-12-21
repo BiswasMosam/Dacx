@@ -71,7 +71,8 @@ def _section_label(parent, text: str):
 
 # ── App window ────────────────────────────────────────────────────────────────
 class AppWindow(ctk.CTk):
-    def __init__(self, server: "WsServer", actions: "Actions", spotify: "SpotifyCtrl"):
+    def __init__(self, server: "WsServer", actions: "Actions", spotify: "SpotifyCtrl",
+                 start_hidden: bool = False):
         super().__init__(fg_color=BG)
         self._server  = server
         self._actions = actions
@@ -86,6 +87,13 @@ class AppWindow(ctk.CTk):
         self.resizable(False, False)
         self.overrideredirect(True)   # frameless
         self._drag_x = self._drag_y = 0
+        # With a tray icon, closing hides the window and the tray brings it back.
+        self.close_to_tray = False
+        # Started at sign-in (--tray): straight to the tray. The window is
+        # mapped once, see-through, so the taskbar style below takes hold.
+        self._start_hidden = start_hidden
+        if start_hidden:
+            self.attributes("-alpha", 0.0)
 
         self._build()
         self._load_initial_state()
@@ -112,10 +120,15 @@ class AppWindow(ctk.CTk):
         )
         # The taskbar only picks up the new style when the window is re-shown.
         self.withdraw()
+        if self._start_hidden:
+            self._start_hidden = False
+            self.attributes("-alpha", 1.0)
+            return
         self.after(10, self._bring_to_front)
 
     def _bring_to_front(self):
         self.deiconify()
+        ctypes.windll.user32.ShowWindow(self._hwnd(), 9)   # SW_RESTORE, if minimised
         self.lift()
         self.attributes("-topmost", True)
         self.after(300, lambda: self.attributes("-topmost", False))
@@ -511,8 +524,30 @@ class AppWindow(ctk.CTk):
     # ── Window close → minimise ───────────────────────────────────────────────
 
     def _on_close(self):
-        # Keeps the server running for the phone; the taskbar button brings it back.
-        self._minimize()
+        # The server runs on either way, for the phone.
+        if self.close_to_tray:
+            self.withdraw()      # the tray icon brings it back
+        else:
+            self._minimize()     # no tray icon: the taskbar button does
+
+    # ── From the tray ─────────────────────────────────────────────────────────
+
+    def show_window(self):
+        self._bring_to_front()
+
+    def show_pairing(self):
+        """The window, scrolled to the code and QR."""
+        self._bring_to_front()
+        self._scroll._parent_canvas.yview_moveto(0.0)
+        self.show_pairing_code()
+
+    def no_tray(self):
+        """The tray icon couldn't start. The window stays on screen, and
+        closing it only minimises, so there is always a way back to it."""
+        self.close_to_tray = False
+        if self._start_hidden:
+            self._start_hidden = False
+            self.attributes("-alpha", 1.0)
 
 
 # ── Spotify credentials dialog ────────────────────────────────────────────────

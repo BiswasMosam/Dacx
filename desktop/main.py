@@ -1,6 +1,8 @@
 """
 Dacx Desktop: entry point.
-Builds the services, wires the phone's messages to them, and opens the window.
+Builds the services, wires the phone's messages to them, and opens the window
+with its icon in the tray. "--tray" (how Windows starts it at sign-in) opens
+nothing: Dacx waits in the tray.
 
 Importing this file starts nothing: the tests import it and call build() with
 the PC's real parts (volume, keys, programs, the media session) swapped for
@@ -9,6 +11,7 @@ fakes.
 
 import ctypes
 import os
+import sys
 
 from dacx.ws_server import WsServer
 from dacx.actions import Actions
@@ -33,6 +36,7 @@ def build(user_data: str, port: int = 9876, host: str = "0.0.0.0"):
 
 def main():
     import customtkinter as ctk
+    from dacx import tray
     from dacx.app_window import AppWindow
 
     os.makedirs(USER_DATA, exist_ok=True)
@@ -49,7 +53,7 @@ def main():
     server, actions, spotify = build(USER_DATA)
     server.start_background()
 
-    root = AppWindow(server, actions, spotify)
+    root = AppWindow(server, actions, spotify, start_hidden="--tray" in sys.argv[1:])
 
     def _client_connected(info):
         root.after(0, lambda: root.on_client_connected(info))
@@ -63,7 +67,23 @@ def main():
     # pairing: either way the window shows the new code and QR.
     server.pairing.on_code_changed = lambda: root.after(0, root.show_pairing_code)
 
-    root.mainloop()
+    # The tray's menu runs on the tray's thread; the window does the work.
+    icon = tray.start(open_window=lambda: root.after(0, root.show_window),
+                      pair_phone=lambda: root.after(0, root.show_pairing),
+                      quit_app=lambda: root.after(0, root.quit))
+    if icon:
+        root.close_to_tray = True
+    else:
+        root.no_tray()
+
+    try:
+        root.mainloop()
+    finally:
+        # The tray's thread would keep the process alive.
+        if icon:
+            icon.stop()
+        server.stop()
+    root.destroy()
 
 
 if __name__ == "__main__":

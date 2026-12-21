@@ -3,7 +3,8 @@ The desktop tests never touch the real PC.
 
 Before any test runs, everything that reaches outside this process is replaced
 by a trap: starting a program, pressing a key, the speakers, the screen
-brightness, the Windows media session, Spotify and the browser. A trap records
+brightness, the Windows media session, Spotify, the browser, the registry and
+the tray. A trap records
 what was tried and raises. A test that needs one of them swaps in a fake for
 its own duration (fakes.FakePc); anything it forgets lands in a trap.
 
@@ -59,11 +60,24 @@ def _install():
         mock.patch.object(spotipy.oauth2.SpotifyOAuth, "refresh_access_token", _trap("asked Spotify for a token")),
     ]
     if sys.platform == "win32":
+        import winreg
         user32 = ctypes.windll.user32
         traps += [
             mock.patch.object(user32, "keybd_event", _trap("pressed a key"), create=True),
             mock.patch.object(user32, "SendInput", _trap("pressed a key"), create=True),
+            # Start with Windows writes here; a test that forgot its fake
+            # registry would make Dacx start at the next sign-in.
+            mock.patch.object(winreg, "SetValueEx", _trap("changed the registry")),
+            mock.patch.object(winreg, "DeleteValue", _trap("changed the registry")),
         ]
+    try:
+        import pystray
+        traps += [
+            mock.patch.object(pystray.Icon, "run", _trap("put an icon in the tray")),
+            mock.patch.object(pystray.Icon, "run_detached", _trap("put an icon in the tray")),
+        ]
+    except ImportError:
+        pass
     try:
         from pycaw.pycaw import AudioUtilities
         traps.append(mock.patch.object(AudioUtilities, "GetSpeakers", _trap("used the speakers")))
