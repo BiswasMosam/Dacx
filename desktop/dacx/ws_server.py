@@ -1,11 +1,11 @@
 """
 Async WebSocket server running in a daemon thread.
-Handles pairing (6-digit code) then routes commands to registered callbacks.
+Signs a phone in (its key, or the 6-digit code), then routes commands to
+registered callbacks. The handshake is described in docs/protocol.md.
 """
 
 import asyncio
 import json
-import secrets
 import socket
 import threading
 import uuid
@@ -14,15 +14,23 @@ from typing import Callable, Optional
 from websockets.asyncio.server import ServerConnection, serve
 from websockets.exceptions import ConnectionClosed
 
+from . import pairing as pairing_rules
+from .pairing import Pairing, tidy_name
+
+# 1 was the code alone, every time (Dacx Mobile 0.2.0, which sends no "v").
+# 2: the code once, then a key per phone.
+PROTOCOL = 2
+
 
 class WsServer:
-    def __init__(self, port: int = 9876, host: str = "0.0.0.0"):
+    def __init__(self, port: int = 9876, host: str = "0.0.0.0",
+                 pairing: Optional[Pairing] = None):
         # Port 0 asks the system for any free port (the tests do, on
         # 127.0.0.1); self.port holds the real one once the server is up.
         self.port = port
         self.host = host
-        self.pairing_code: str = self._gen_code()
-        self._clients: dict[str, dict] = {}   # id → {ws, name, ip}
+        self.pairing = pairing or Pairing(None)
+        self._clients: dict[str, dict] = {}   # id → {ws, name, ip, phone}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()
@@ -35,9 +43,9 @@ class WsServer:
 
     # ── Public helpers ────────────────────────────────────────────────────────
 
-    @staticmethod
-    def _gen_code() -> str:
-        return str(secrets.randbelow(900_000) + 100_000)
+    @property
+    def pairing_code(self) -> str:
+        return self.pairing.code
 
     @staticmethod
     def _local_ip() -> str:
@@ -54,14 +62,22 @@ class WsServer:
         return {"ip": self._local_ip(), "port": self.port, "code": self.pairing_code}
 
     def get_clients(self) -> list:
+        """Who is connected now. "phone" is the paired phone's id, or None for
+        a phone from before keys."""
         return [
-            {"id": c["id"], "name": c["name"], "ip": c["ip"]}
-            for c in self._clients.values()
+            {"id": c["id"], "name": c["name"], "ip": c["ip"], "phone": c["phone"]}
+            for c in list(self._clients.values())
         ]
 
-    def refresh_code(self) -> str:
-        self.pairing_code = self._gen_code()
-        return self.pairing_code
+    def forget_phone(self, phone_id: str) -> bool:
+        """Its key stops working, and its open connection is closed, so the
+        phone finds out at once and asks for the code again."""
+        forgotten = self.pairing.forget(phone_id)
+        if self._loop:
+            for c in list(self._clients.values()):
+                if c["phone"] == phone_id:
+                    asyncio.run_coroutine_threadsafe(c["ws"].close(), self._loop)
+        return forgotten
 
     # ── Broadcast to all connected clients ───────────────────────────────────
 
@@ -83,6 +99,38 @@ class WsServer:
 
         asyncio.run_coroutine_threadsafe(_send(), self._loop)
 
+    # ── Sign-in ───────────────────────────────────────────────────────────────
+
+    def _sign_in(self, msg: dict, client_id: str) -> tuple[dict, Optional[str]]:
+        """The reply to a phone's first message, and the paired phone's id
+        when it signed in with a key or was just given one."""
+        if msg.get("type") != "auth":
+            return {"type": "auth_fail", "reason": "wrong_code"}, None
+        ok = {"type": "auth_ok", "clientId": client_id, "host": socket.gethostname(),
+              "v": PROTOCOL}
+
+        if "key" in msg:
+            phone = self.pairing.check_key(msg.get("key"))
+            if phone is None:
+                # Forgotten on this PC, or its phones.json was lost.
+                return {"type": "auth_fail", "reason": "unknown_phone"}, None
+            return ok, phone["id"]
+
+        verdict, wait = self.pairing.check_code(msg.get("code"))
+        if verdict == pairing_rules.LOCKED:
+            return {"type": "auth_fail", "reason": "locked", "retryAfter": wait}, None
+        if verdict != pairing_rules.OK:
+            return {"type": "auth_fail", "reason": "wrong_code"}, None
+
+        version = msg.get("v")
+        if isinstance(version, int) and version >= 2:
+            phone_id, key = self.pairing.add_phone(msg.get("name"))
+            return {**ok, "key": key}, phone_id
+        # Dacx Mobile 0.2.0 knows no keys and reconnects with the code, so its
+        # pairing leaves the code as it is. The code still changes at a restart,
+        # as it always did, and now also when another phone pairs or a lock starts.
+        return ok, None
+
     # ── Connection handler ────────────────────────────────────────────────────
 
     async def _handle(self, ws: ServerConnection):
@@ -98,19 +146,20 @@ class WsServer:
                     await ws.send(json.dumps({"type": "error", "message": "bad_json"}))
                     continue
 
-                # ── Pairing handshake ─────────────────────────────────────
+                # ── Sign-in: the first message ────────────────────────────
                 if not authed:
-                    if msg.get("type") != "auth" or msg.get("code") != self.pairing_code:
-                        await ws.send(json.dumps({"type": "auth_fail", "reason": "wrong_code"}))
+                    new_id = str(uuid.uuid4())
+                    reply, phone_id = self._sign_in(msg, new_id)
+                    if reply["type"] != "auth_ok":
+                        await ws.send(json.dumps(reply))
                         break
 
-                    client_id = str(uuid.uuid4())
+                    client_id = new_id
                     authed = True
-                    info = {"id": client_id, "name": msg.get("name", "Mobile"), "ip": ip}
+                    info = {"id": client_id, "name": tidy_name(msg.get("name", "Mobile")),
+                            "ip": ip, "phone": phone_id}
                     self._clients[client_id] = {**info, "ws": ws}
-                    await ws.send(json.dumps({
-                        "type": "auth_ok", "clientId": client_id, "host": socket.gethostname(),
-                    }))
+                    await ws.send(json.dumps(reply))
 
                     if self.on_connect:
                         threading.Thread(
@@ -142,7 +191,10 @@ class WsServer:
     # ── Server lifecycle ──────────────────────────────────────────────────────
 
     async def _serve(self):
-        async with serve(self._handle, self.host, self.port) as server:
+        # origins=[None]: only a client that sends no Origin header. Browsers
+        # always send one, so a web page can't try codes or keys (F3, 18 Dec
+        # 2026); the phone's dart:io socket sends none.
+        async with serve(self._handle, self.host, self.port, origins=[None]) as server:
             self.port = server.sockets[0].getsockname()[1]
             self._stopping = asyncio.get_running_loop().create_future()
             self._ready.set()
@@ -168,10 +220,14 @@ class WsServer:
     def stop(self, timeout: float = 5.0):
         """Closes the server and every connection, and waits for its thread.
         The app never calls this (the server lives as long as the process);
-        the tests do, so their ports and threads don't pile up."""
-        if self._loop and self._stopping:
-            self._loop.call_soon_threadsafe(
-                lambda: self._stopping.done() or self._stopping.set_result(None)
-            )
+        the tests do, so their ports and threads don't pile up. Safe to call
+        twice: a stopped server's loop is closed and has nothing to stop."""
+        if self._loop and self._stopping and not self._loop.is_closed():
+            try:
+                self._loop.call_soon_threadsafe(
+                    lambda: self._stopping.done() or self._stopping.set_result(None)
+                )
+            except RuntimeError:
+                pass    # it closed between the check and the call
         if self._thread:
             self._thread.join(timeout)

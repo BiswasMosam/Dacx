@@ -223,7 +223,7 @@ class AppWindow(ctk.CTk):
         self._server_pill.pack(anchor="w", pady=(6, 0))
 
         ctk.CTkLabel(rows,
-                     text="Scan QR or enter code in Dacx Mobile",
+                     text="Scan the QR or enter the code in Dacx Mobile. Each code pairs one phone.",
                      font=FONT_SMALL, text_color=MUTED,
                      wraplength=200, justify="left",
                      ).pack(anchor="w", pady=(4, 0))
@@ -237,6 +237,14 @@ class AppWindow(ctk.CTk):
 
     def _fmt_code(self, code: str) -> str:
         return f"{code[:3]} {code[3:]}"
+
+    def show_pairing_code(self):
+        """A code pairs one phone, and wrong codes lock pairing with a new
+        one, so the code and QR on screen are redrawn when it changes."""
+        info = self._server.get_info()
+        self._code_lbl.configure(text=self._fmt_code(info["code"]))
+        threading.Thread(target=self._render_qr, args=(info,), daemon=True).start()
+        self._refresh_devices()
 
     def _render_qr(self, info: dict):
         uri = f"dacx://{info['ip']}:{info['port']}?code={info['code']}"
@@ -262,12 +270,7 @@ class AppWindow(ctk.CTk):
 
         self._device_list = ctk.CTkFrame(card, fg_color="transparent")
         self._device_list.pack(fill="x", padx=16, pady=(6, 14))
-
-        self._no_devices_lbl = ctk.CTkLabel(
-            self._device_list, text="No devices connected",
-            font=FONT_SMALL, text_color=MUTED,
-        )
-        self._no_devices_lbl.pack(anchor="w")
+        self._refresh_devices()
 
     def on_client_connected(self, info: dict):
         self._refresh_devices()
@@ -276,29 +279,50 @@ class AppWindow(ctk.CTk):
         self._refresh_devices()
 
     def _refresh_devices(self):
+        """Every paired phone, lit while connected, with Forget for a lost
+        one. A phone from before keys is listed only while connected."""
         clients = self._server.get_clients()
-        # Clear existing
+        phones = self._server.pairing.phones()
+        online = {c["phone"] for c in clients if c["phone"]}
         for w in self._device_list.winfo_children():
             w.destroy()
 
         self._device_badge.configure(text=f" {len(clients)} ")
 
-        if not clients:
+        if not phones and not clients:
             ctk.CTkLabel(
-                self._device_list, text="No devices connected",
+                self._device_list, text="No phones paired yet",
                 font=FONT_SMALL, text_color=MUTED,
             ).pack(anchor="w")
             return
 
+        for p in phones:
+            self._device_row(p["name"], p["id"] in online, forget=p["id"])
         for c in clients:
-            row = ctk.CTkFrame(self._device_list, fg_color=SURFACE2, corner_radius=8)
-            row.pack(fill="x", pady=3)
-            ctk.CTkLabel(row, text="●", text_color=SUCCESS,
-                         font=FONT_SMALL).pack(side="left", padx=(10, 4), pady=8)
-            ctk.CTkLabel(row, text=c["name"], font=FONT_BODY,
-                         text_color=TEXT).pack(side="left", pady=8)
-            ctk.CTkLabel(row, text=c["ip"], font=FONT_MONO,
+            if not c["phone"]:
+                self._device_row(c["name"], True, detail=c["ip"])
+
+    def _device_row(self, name: str, connected: bool, forget: str = None, detail: str = None):
+        row = ctk.CTkFrame(self._device_list, fg_color=SURFACE2, corner_radius=8)
+        row.pack(fill="x", pady=3)
+        ctk.CTkLabel(row, text="●", text_color=SUCCESS if connected else MUTED,
+                     font=FONT_SMALL).pack(side="left", padx=(10, 4), pady=8)
+        ctk.CTkLabel(row, text=name, font=FONT_BODY,
+                     text_color=TEXT).pack(side="left", pady=8)
+        if forget:
+            ctk.CTkButton(
+                row, text="Forget", width=64, height=26,
+                fg_color="transparent", hover_color=DANGER,
+                text_color=MUTED, font=FONT_SMALL,
+                command=lambda: self._forget(forget),
+            ).pack(side="right", padx=8)
+        elif detail:
+            ctk.CTkLabel(row, text=detail, font=FONT_MONO,
                          text_color=MUTED).pack(side="right", padx=10, pady=8)
+
+    def _forget(self, phone_id: str):
+        self._server.forget_phone(phone_id)
+        self._refresh_devices()
 
     # ── System card (volume + brightness) ─────────────────────────────────────
 

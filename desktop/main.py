@@ -14,6 +14,7 @@ from dacx.ws_server import WsServer
 from dacx.actions import Actions
 from dacx.spotify_ctrl import SpotifyCtrl
 from dacx.media_ctrl import MediaCtrl
+from dacx.pairing import Pairing
 from dacx.router import Router
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -25,7 +26,7 @@ def build(user_data: str, port: int = 9876, host: str = "0.0.0.0"):
     actions = Actions(user_data)
     spotify = SpotifyCtrl(user_data)
     media   = MediaCtrl(actions)
-    server  = WsServer(port, host)
+    server  = WsServer(port, host, Pairing(os.path.join(user_data, "phones.json")))
     server.on_command = Router(actions, media, spotify)
     return server, actions, spotify
 
@@ -58,6 +59,9 @@ def main():
 
     server.on_connect    = _client_connected
     server.on_disconnect = _client_disconnected
+    # A phone used the code (it is good for one phone) or wrong codes locked
+    # pairing: either way the window shows the new code and QR.
+    server.pairing.on_code_changed = lambda: root.after(0, root.show_pairing_code)
 
     root.mainloop()
 

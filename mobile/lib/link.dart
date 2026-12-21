@@ -53,7 +53,20 @@ class PcAddress {
   String get label => port == defaultPort ? host : '$host:$port';
 }
 
-enum _Open { ok, wrongCode, unreachable, cancelled }
+enum _Open { ok, wrongCode, locked, unknownPhone, unreachable, cancelled }
+
+/// What this app speaks. 2: pair with the code once, then sign in with the
+/// key the PC gives back. A PC from before keys ignores it and keeps using
+/// the code (docs/protocol.md).
+const protocolVersion = 2;
+
+/// "30 seconds", "a minute", "15 minutes".
+String waitText(int seconds) {
+  if (seconds <= 1) return 'a second';
+  if (seconds < 60) return '$seconds seconds';
+  final minutes = (seconds / 60).ceil();
+  return minutes == 1 ? 'a minute' : '$minutes minutes';
+}
 
 /// The one WebSocket to the Dacx desktop app: pairing, request/reply, and
 /// reconnecting quietly when the WiFi blinks.
@@ -71,12 +84,19 @@ class DeckLink extends ChangeNotifier {
   /// Last address typed or scanned, to prefill the pair screen.
   String? lastAddress;
 
-  /// Shown on the pair screen after the saved code stopped working.
+  /// Shown on the pair screen after the PC stopped letting this phone in.
   String? notice;
+
+  /// This phone's key for the paired PC. Null before pairing, and with a PC
+  /// from before keys, which is signed in to with the code every time.
+  String? _key;
+
+  /// Seconds the PC said to wait, after too many wrong codes.
+  int _lockedFor = 0;
 
   IOWebSocketChannel? _ch;
   StreamSubscription? _sub;
-  Completer<String?>? _auth;
+  Completer<Map<String, dynamic>>? _auth;
   final _pending = <int, Completer<Map<String, dynamic>>>{};
   int _nextId = 1;
   int _session = 0;
@@ -96,27 +116,40 @@ class DeckLink extends ChangeNotifier {
     final p = await SharedPreferences.getInstance();
     lastAddress = p.getString('pc.last');
     final host = p.getString('pc.host');
+    final key = p.getString('pc.key');
+    // Dacx Mobile 0.2.0 saved the code. It is tried once more, and a PC
+    // with keys swaps it for one.
     final code = p.getString('pc.code');
-    if (host == null || code == null) return;
-    _pc = PcAddress(host, p.getInt('pc.port') ?? PcAddress.defaultPort, code);
+    if (host == null || (key == null && code == null)) return;
+    _key = key;
+    _pc = PcAddress(host, p.getInt('pc.port') ?? PcAddress.defaultPort, code ?? '');
     pcName = p.getString('pc.name');
     _set(LinkState.reconnecting);
     unawaited(_dial());
   }
 
   Future<void> _save() async {
+    final pc = _pc;
+    if (pc == null) return;
+    final key = _key;
+    final name = pcName ?? pc.host;
     final p = await SharedPreferences.getInstance();
-    final pc = _pc!;
     await p.setString('pc.host', pc.host);
     await p.setInt('pc.port', pc.port);
-    await p.setString('pc.code', pc.code);
-    await p.setString('pc.name', pcName ?? pc.host);
+    if (key != null) {
+      // The code was good for this one pairing; the key is what signs in now.
+      await p.setString('pc.key', key);
+      await p.remove('pc.code');
+    } else {
+      await p.setString('pc.code', pc.code);
+    }
+    await p.setString('pc.name', name);
     await p.setString('pc.last', pc.label);
   }
 
   Future<void> _clearSaved() async {
     final p = await SharedPreferences.getInstance();
-    for (final k in ['pc.host', 'pc.port', 'pc.code', 'pc.name']) {
+    for (final k in ['pc.host', 'pc.port', 'pc.key', 'pc.code', 'pc.name']) {
       await p.remove(k);
     }
   }
@@ -127,6 +160,7 @@ class DeckLink extends ChangeNotifier {
   Future<String?> pair(PcAddress pc) async {
     _teardown();
     _pc = pc;
+    _key = null;
     lastAddress = pc.label;
     notice = null;
     _set(LinkState.connecting);
@@ -139,6 +173,8 @@ class DeckLink extends ChangeNotifier {
     _set(LinkState.unpaired);
     return switch (r) {
       _Open.wrongCode => "That code didn't match. Check the code on your PC.",
+      _Open.locked => 'Too many wrong codes. Try again in ${waitText(_lockedFor)}, '
+          'with the new code on your PC.',
       _ => "Couldn't reach ${pc.label}. Is Dacx open on your PC, "
           'and are both on the same WiFi?',
     };
@@ -147,6 +183,7 @@ class DeckLink extends ChangeNotifier {
   Future<void> unpair() async {
     _teardown();
     _pc = null;
+    _key = null;
     pcName = null;
     await _clearSaved();
     _set(LinkState.unpaired);
@@ -179,21 +216,41 @@ class DeckLink extends ChangeNotifier {
         return _Open.cancelled;
       }
       _ch = ch;
-      final auth = _auth = Completer<String?>();
+      final auth = _auth = Completer<Map<String, dynamic>>();
       _sub = ch.stream.listen(
         (d) => _onData(session, d),
         onDone: () => _onClosed(session),
         onError: (_) => _onClosed(session),
       );
-      ch.sink.add(jsonEncode({'type': 'auth', 'code': pc.code, 'name': 'Dacx Mobile'}));
+      final key = _key;
+      ch.sink.add(jsonEncode({
+        'type': 'auth',
+        if (key != null) 'key': key else 'code': pc.code,
+        'name': 'Dacx Mobile',
+        'v': protocolVersion,
+      }));
 
-      final host = await auth.future.timeout(const Duration(seconds: 5));
+      final reply = await auth.future.timeout(const Duration(seconds: 5));
       if (session != _session) return _Open.cancelled;
-      if (host == null) {
+      if (reply['type'] != 'auth_ok') {
         _closeSocket();
+        // Turned away with its key: forgotten on the PC, or the PC lost its
+        // list of phones. Only the code on its screen can pair it again.
+        if (key != null) return _Open.unknownPhone;
+        if (reply['reason'] == 'locked') {
+          _lockedFor = (reply['retryAfter'] as num?)?.toInt() ?? 30;
+          return _Open.locked;
+        }
         return _Open.wrongCode;
       }
+      final host = reply['host'] as String? ?? '';
       pcName = host.isEmpty ? pc.host : host;
+      final newKey = reply['key'];
+      if (newKey is String && newKey.isNotEmpty) {
+        _key = newKey;
+        await _save();
+        if (session != _session) return _Open.cancelled;
+      }
       _attempt = 0;
       _set(LinkState.online);
       return _Open.ok;
@@ -215,9 +272,13 @@ class DeckLink extends ChangeNotifier {
       _dialing = false;
     }
     if (r == _Open.ok || r == _Open.cancelled) return;
-    if (r == _Open.wrongCode) {
-      // The desktop makes a fresh code each time it starts.
-      notice = '${pcName ?? 'Your PC'} has a new pairing code. Scan it again.';
+    if (r != _Open.unreachable) {
+      final name = pcName ?? 'Your PC';
+      notice = r == _Open.unknownPhone
+          ? '$name forgot this phone. Scan its code to pair again.'
+          // Signed in with a saved code (0.2.0, or a PC from before keys).
+          // Its code changes at each start, and a lock changes it too.
+          : '$name has a new pairing code. Scan it again.';
       final keep = _pc!.label;
       await unpair();
       lastAddress = keep;
@@ -237,10 +298,9 @@ class DeckLink extends ChangeNotifier {
       return;
     }
     switch (msg['type']) {
-      case 'auth_ok':
-        _auth?.complete(msg['host'] as String? ?? '');
-      case 'auth_fail':
-        _auth?.complete(null);
+      case 'auth_ok' || 'auth_fail':
+        final auth = _auth;
+        if (auth != null && !auth.isCompleted) auth.complete(msg);
       case 'result':
         _pending.remove(msg['id'])?.complete(msg);
       case 'error':

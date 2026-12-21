@@ -11,7 +11,7 @@
 └─────────────────┘                                   └──────────────────────┘
 ```
 
-Both devices must be on the same WiFi. The desktop app shows a **6-digit pairing code** and a **QR code**. Scan it with the phone (or type the code) and the phone remembers the PC from then on.
+Both devices must be on the same WiFi. The desktop app shows a **6-digit pairing code** and a **QR code**. Scan it with the phone (or type the code) once. The PC answers with a key for that phone and keeps only its hash, and the phone signs in with the key from then on, across restarts of either side. Each code pairs one phone, and five wrong codes lock pairing for a while. The handshake is in [protocol.md](protocol.md).
 
 ## Staying connected
 
@@ -31,7 +31,7 @@ flutter build apk --release --split-per-abi
 
 Release builds are signed with the key named in `mobile/android/key.properties`. The key and that file are kept out of git; without them the build falls back to the debug key. Keep the same key for every release so new versions install over the old one.
 
-Run the tests with `flutter test` (GitHub runs them, plus `flutter analyze`, on every push): 60 tests, covering QR and address parsing, the knob's "only the newest value" sender, the deck's grid maths, every screen at six phone and tablet sizes in both orientations (keys must reach the screen edges and stay near square), and the connection layer against a real local WebSocket server (pairing, wrong code, reply matching, reconnect, restore, a PC with a new code).
+Run the tests with `flutter test` (GitHub runs them, plus `flutter analyze`, on every push): 68 tests, covering QR and address parsing, the knob's "only the newest value" sender, the deck's grid maths, every screen at six phone and tablet sizes in both orientations (keys must reach the screen edges and stay near square), and the connection layer against a real local WebSocket server (pairing, wrong code, reply matching, reconnect, restore, the key kept across a PC restart, a forgotten phone, a lock, a phone saved by 0.2.0, a PC from before keys).
 
 ## The phone app
 
@@ -67,6 +67,7 @@ desktop/
 ├── dacx/
 │   ├── app_window.py     # CustomTkinter UI
 │   ├── ws_server.py      # asyncio WebSocket server (LAN)
+│   ├── pairing.py        # The code, each phone's key hash, the lock after wrong codes
 │   ├── router.py         # One message from the phone, one call on the PC
 │   ├── actions.py        # Volume · Brightness · App launcher · Media keys
 │   ├── media_ctrl.py     # Windows media session: play, pause, now playing
@@ -74,7 +75,7 @@ desktop/
 └── tests/                # The real server and wiring, with a fake PC underneath
 ```
 
-Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing, replies matched to taps, the knob, Pause that never toggles, app keys, Spotify's errors. The speakers, keys, programs, media session and Spotify are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
+Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing and keys, the lock after wrong codes, a web page refused, replies matched to taps, the knob, Pause that never toggles, app keys, Spotify's errors. The speakers, keys, programs, media session and Spotify are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
 
 ## Tech stack
 
@@ -86,7 +87,7 @@ Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t .
 | Media session | Windows GlobalSystemMediaTransportControls via pywinrt |
 | Transport | asyncio WebSocket (`websockets`) |
 | Spotify | spotipy · Spotify Web API |
-| Pairing | 6-digit local code + QR (LAN only) |
+| Pairing | 6-digit code + QR once, then a key per phone (LAN only) |
 
 The front page banner is drawn by `node brand/generate.js`.
 
