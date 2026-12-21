@@ -1,0 +1,100 @@
+"""
+The desktop tests never touch the real PC.
+
+Before any test runs, everything that reaches outside this process is replaced
+by a trap: starting a program, pressing a key, the speakers, the screen
+brightness, the Windows media session, Spotify and the browser. A trap records
+what was tried and raises. A test that needs one of them swaps in a fake for
+its own duration (fakes.FakePc); anything it forgets lands in a trap.
+
+Why the record as well as the raise: AMINAL's suite once started a real
+program because a patch stopped biting after the code moved (24 Nov 2026), and
+Dacx's own get_volume() catches every error and answers 50. A trap that only
+raised would be swallowed and the test would pass. DacxTest fails any test
+that reached a trap, caught or not.
+
+Run from desktop/:  python -m unittest discover -s tests -t . -v
+"""
+
+import asyncio  # noqa: F401  before the Popen trap: asyncio subclasses Popen on import
+import ctypes
+import sys
+import unittest
+from unittest import mock
+
+import spotipy
+import spotipy.oauth2
+
+import dacx.media_ctrl as media_ctrl
+
+TRAPPED: list[str] = []
+
+
+class RealPcCall(Exception):
+    """A test reached the real PC."""
+
+
+def _trap(what: str):
+    def trap(*args, **kwargs):
+        TRAPPED.append(what)
+        raise RealPcCall(f"a test reached the real PC: {what}")
+    return trap
+
+
+class _TrappedSessionManager:
+    """Stands in for winrt's GlobalSystemMediaTransportControlsSessionManager.
+    A winrt type can't be patched in place, so the module's name for it is."""
+    request_async = staticmethod(_trap("the media session"))
+
+
+def _install():
+    traps = [
+        mock.patch("subprocess.Popen", _trap("started a program")),
+        mock.patch("os.startfile", _trap("opened a file"), create=True),
+        mock.patch("webbrowser.open", _trap("opened the browser")),
+        mock.patch("webbrowser.open_new_tab", _trap("opened the browser")),
+        mock.patch.object(media_ctrl, "_SessionManager", _TrappedSessionManager),
+        mock.patch.object(spotipy.Spotify, "_internal_call", _trap("called Spotify")),
+        mock.patch.object(spotipy.oauth2.SpotifyOAuth, "get_access_token", _trap("asked Spotify for a token")),
+        mock.patch.object(spotipy.oauth2.SpotifyOAuth, "refresh_access_token", _trap("asked Spotify for a token")),
+    ]
+    if sys.platform == "win32":
+        user32 = ctypes.windll.user32
+        traps += [
+            mock.patch.object(user32, "keybd_event", _trap("pressed a key"), create=True),
+            mock.patch.object(user32, "SendInput", _trap("pressed a key"), create=True),
+        ]
+    try:
+        from pycaw.pycaw import AudioUtilities
+        traps.append(mock.patch.object(AudioUtilities, "GetSpeakers", _trap("used the speakers")))
+    except ImportError:
+        pass   # without pycaw the real volume can't be reached either
+    try:
+        import screen_brightness_control as sbc
+        traps += [
+            mock.patch.object(sbc, "get_brightness", _trap("read the brightness")),
+            mock.patch.object(sbc, "set_brightness", _trap("set the brightness")),
+        ]
+    except ImportError:
+        pass
+    for t in traps:
+        t.start()   # for the life of the test run, never stopped
+
+
+_install()
+
+
+class DacxTest(unittest.TestCase):
+    """Every desktop test derives from this. A test that reached a trap fails,
+    even if the code under test caught the trap's error."""
+
+    def setUp(self):
+        super().setUp()
+        TRAPPED.clear()
+        self.addCleanup(self._no_real_pc_calls)
+
+    def _no_real_pc_calls(self):
+        hits = sorted(set(TRAPPED))
+        TRAPPED.clear()
+        if hits:
+            self.fail("reached the real PC: " + "; ".join(hits))

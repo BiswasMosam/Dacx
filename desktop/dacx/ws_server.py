@@ -11,16 +11,22 @@ import threading
 import uuid
 from typing import Callable, Optional
 
-import websockets
-from websockets.server import WebSocketServerProtocol
+from websockets.asyncio.server import ServerConnection, serve
+from websockets.exceptions import ConnectionClosed
 
 
 class WsServer:
-    def __init__(self, port: int = 9876):
+    def __init__(self, port: int = 9876, host: str = "0.0.0.0"):
+        # Port 0 asks the system for any free port (the tests do, on
+        # 127.0.0.1); self.port holds the real one once the server is up.
         self.port = port
+        self.host = host
         self.pairing_code: str = self._gen_code()
         self._clients: dict[str, dict] = {}   # id → {ws, name, ip}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        self._thread: Optional[threading.Thread] = None
+        self._ready = threading.Event()
+        self._stopping: Optional[asyncio.Future] = None
 
         # Callbacks — set from main.py before start_background()
         self.on_command:    Optional[Callable] = None
@@ -67,7 +73,7 @@ class WsServer:
         async def _send():
             dead = []
             for cid, c in list(self._clients.items()):
-                ws: WebSocketServerProtocol = c["ws"]
+                ws: ServerConnection = c["ws"]
                 try:
                     await ws.send(data)
                 except Exception:
@@ -79,7 +85,7 @@ class WsServer:
 
     # ── Connection handler ────────────────────────────────────────────────────
 
-    async def _handle(self, ws: WebSocketServerProtocol):
+    async def _handle(self, ws: ServerConnection):
         ip = ws.remote_address[0] if ws.remote_address else "unknown"
         client_id: Optional[str] = None
         authed = False
@@ -123,7 +129,7 @@ class WsServer:
                     except Exception as e:
                         await ws.send(json.dumps({"type": "error", "message": str(e), "id": req_id}))
 
-        except websockets.exceptions.ConnectionClosed:
+        except ConnectionClosed:
             pass
         finally:
             if client_id:
@@ -136,14 +142,36 @@ class WsServer:
     # ── Server lifecycle ──────────────────────────────────────────────────────
 
     async def _serve(self):
-        async with websockets.serve(self._handle, "0.0.0.0", self.port):
+        async with serve(self._handle, self.host, self.port) as server:
+            self.port = server.sockets[0].getsockname()[1]
+            self._stopping = asyncio.get_running_loop().create_future()
+            self._ready.set()
             print(f"[Dacx] WS server on {self._local_ip()}:{self.port}  code={self.pairing_code}")
-            await asyncio.Future()   # run forever
+            await self._stopping
 
     def start_background(self):
         def _run():
             self._loop = asyncio.new_event_loop()
             asyncio.set_event_loop(self._loop)
-            self._loop.run_until_complete(self._serve())
+            try:
+                self._loop.run_until_complete(self._serve())
+            finally:
+                self._loop.close()
 
-        threading.Thread(target=_run, daemon=True, name="dacx-ws").start()
+        self._thread = threading.Thread(target=_run, daemon=True, name="dacx-ws")
+        self._thread.start()
+
+    def wait_ready(self, timeout: float = 5.0) -> bool:
+        """True once the server is listening (and self.port is the real one)."""
+        return self._ready.wait(timeout)
+
+    def stop(self, timeout: float = 5.0):
+        """Closes the server and every connection, and waits for its thread.
+        The app never calls this (the server lives as long as the process);
+        the tests do, so their ports and threads don't pile up."""
+        if self._loop and self._stopping:
+            self._loop.call_soon_threadsafe(
+                lambda: self._stopping.done() or self._stopping.set_result(None)
+            )
+        if self._thread:
+            self._thread.join(timeout)

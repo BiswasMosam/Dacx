@@ -1,52 +1,43 @@
 """
-Dacx Desktop — entry point.
-Builds the CustomTkinter window and wires everything together.
+Dacx Desktop: entry point.
+Builds the services, wires the phone's messages to them, and opens the window.
+
+Importing this file starts nothing: the tests import it and call build() with
+the PC's real parts (volume, keys, programs, the media session) swapped for
+fakes.
 """
 
 import ctypes
 import os
-import threading
-
-import customtkinter as ctk
 
 from dacx.ws_server import WsServer
 from dacx.actions import Actions
 from dacx.spotify_ctrl import SpotifyCtrl
 from dacx.media_ctrl import MediaCtrl
-from dacx.app_window import AppWindow
+from dacx.router import Router
 
 # ── Config ────────────────────────────────────────────────────────────────────
 USER_DATA = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Dacx")
-os.makedirs(USER_DATA, exist_ok=True)
-
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("dark-blue")
 
 
-# ── Services ──────────────────────────────────────────────────────────────────
-server  = WsServer()
-actions = Actions(USER_DATA)
-spotify = SpotifyCtrl(USER_DATA)
-media   = MediaCtrl(actions)
-
-
-def on_command(msg: dict) -> dict:
-    t = msg.get("type")
-    if t == "volume":     return actions.handle_volume(msg)
-    if t == "brightness": return actions.handle_brightness(msg)
-    if t == "launch":     return actions.launch(msg.get("appId", ""))
-    if t == "media":      return media.handle(msg)
-    if t == "spotify":    return spotify.handle(msg)
-    if t == "get_state":
-        return {
-            "volume":     actions.get_volume(),
-            "brightness": actions.get_brightness(),
-            "spotify":    spotify.get_status(),
-        }
-    raise ValueError(f"Unknown command: {t}")
+def build(user_data: str, port: int = 9876, host: str = "0.0.0.0"):
+    """Everything but the window: the server, and what each message does."""
+    actions = Actions(user_data)
+    spotify = SpotifyCtrl(user_data)
+    media   = MediaCtrl(actions)
+    server  = WsServer(port, host)
+    server.on_command = Router(actions, media, spotify)
+    return server, actions, spotify
 
 
 def main():
+    import customtkinter as ctk
+    from dacx.app_window import AppWindow
+
+    os.makedirs(USER_DATA, exist_ok=True)
+    ctk.set_appearance_mode("dark")
+    ctk.set_default_color_theme("dark-blue")
+
     # Its own taskbar identity, so Windows shows the Dacx icon and doesn't
     # group the window under python.exe.
     try:
@@ -54,7 +45,7 @@ def main():
     except Exception:
         pass
 
-    server.on_command = on_command
+    server, actions, spotify = build(USER_DATA)
     server.start_background()
 
     root = AppWindow(server, actions, spotify)

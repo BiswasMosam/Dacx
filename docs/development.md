@@ -62,15 +62,19 @@ Python and CustomTkinter, Windows.
 
 ```
 desktop/
-├── main.py               # Entry point + command router
+├── main.py               # Entry point: builds the parts, wires them, opens the window
 ├── requirements.txt
-└── dacx/
-    ├── app_window.py     # CustomTkinter UI
-    ├── ws_server.py      # asyncio WebSocket server (LAN)
-    ├── actions.py        # Volume · Brightness · App launcher · Media keys
-    ├── media_ctrl.py     # Windows media session: play, pause, now playing
-    └── spotify_ctrl.py   # Spotify OAuth + playback, queue, devices
+├── dacx/
+│   ├── app_window.py     # CustomTkinter UI
+│   ├── ws_server.py      # asyncio WebSocket server (LAN)
+│   ├── router.py         # One message from the phone, one call on the PC
+│   ├── actions.py        # Volume · Brightness · App launcher · Media keys
+│   ├── media_ctrl.py     # Windows media session: play, pause, now playing
+│   └── spotify_ctrl.py   # Spotify OAuth + playback, queue, devices
+└── tests/                # The real server and wiring, with a fake PC underneath
 ```
+
+Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing, replies matched to taps, the knob, Pause that never toggles, app keys, Spotify's errors. The speakers, keys, programs, media session and Spotify are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
 
 ## Tech stack
 

@@ -1,7 +1,7 @@
 """
 Spotify playback control via spotipy + OAuth PKCE flow.
-authorize() blocks the calling thread until the browser callback arrives —
-that's fine because pywebview runs API calls off the GUI thread.
+authorize() blocks the calling thread until the browser callback arrives, so
+the connect dialog calls it from a worker thread, never the window's.
 """
 
 import json
@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from typing import Optional
 
 import spotipy
+from spotipy.cache_handler import CacheFileHandler
 from spotipy.oauth2 import SpotifyOAuth
 
 # Spotify rejects "localhost" redirect URIs since 2025; loopback has to be the IP.
@@ -44,19 +45,25 @@ class SpotifyCtrl:
 
     # ── Init / restore from saved credentials ────────────────────────────────
 
+    def _make_oauth(self, client_id: str, client_secret: str) -> SpotifyOAuth:
+        # cache_path= and get_cached_token() are deprecated in spotipy 2.26
+        # (checked 22 Dec 2026). _init swallows every error, so their removal
+        # would quietly unlink Spotify. Same token file, so nothing re-links.
+        return SpotifyOAuth(
+            client_id=client_id,
+            client_secret=client_secret,
+            redirect_uri=REDIRECT_URI,
+            scope=SCOPE,
+            cache_handler=CacheFileHandler(cache_path=self._cache_path),
+            open_browser=False,
+        )
+
     def _init(self):
         try:
             with open(self._cfg_path) as f:
                 cfg = json.load(f)
-            self._oauth = SpotifyOAuth(
-                client_id=cfg["clientId"],
-                client_secret=cfg["clientSecret"],
-                redirect_uri=REDIRECT_URI,
-                scope=SCOPE,
-                cache_path=self._cache_path,
-                open_browser=False,
-            )
-            token = self._oauth.get_cached_token()
+            self._oauth = self._make_oauth(cfg["clientId"], cfg["clientSecret"])
+            token = self._oauth.validate_token(self._oauth.cache_handler.get_cached_token())
             if token:
                 self._sp = spotipy.Spotify(auth_manager=self._oauth)
         except Exception:
@@ -68,14 +75,7 @@ class SpotifyCtrl:
     # ── OAuth flow ────────────────────────────────────────────────────────────
 
     def authorize(self, client_id: str, client_secret: str) -> dict:
-        self._oauth = SpotifyOAuth(
-            client_id=client_id,
-            client_secret=client_secret,
-            redirect_uri=REDIRECT_URI,
-            scope=SCOPE,
-            cache_path=self._cache_path,
-            open_browser=False,
-        )
+        self._oauth = self._make_oauth(client_id, client_secret)
 
         auth_url = self._oauth.get_authorize_url()
         webbrowser.open(auth_url)
@@ -84,7 +84,7 @@ class SpotifyCtrl:
         with open(self._cfg_path, "w") as f:
             json.dump({"clientId": client_id, "clientSecret": client_secret}, f)
 
-        # Block until callback arrives (runs in a pywebview API thread, not GUI)
+        # Block until the callback arrives (on the dialog's worker thread)
         result: dict = {}
 
         class _Handler(BaseHTTPRequestHandler):

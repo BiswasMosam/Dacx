@@ -6,8 +6,8 @@ System actions: volume (pycaw / Windows Core Audio), brightness
 import ctypes
 import json
 import os
+import shutil
 import subprocess
-from pathlib import Path
 from typing import Optional
 
 
@@ -25,16 +25,50 @@ def _com_init():
 
 # ── Default app list ─────────────────────────────────────────────────────────
 
-_APPDATA = os.environ.get("APPDATA", "")
+def _first_file(*candidates: str) -> str:
+    """The first candidate that exists. If none does, the first one, so the
+    PC window shows a path to fix rather than nothing."""
+    return next((c for c in candidates if os.path.isfile(c)), candidates[0])
 
-DEFAULT_APPS = [
-    {"id": "chrome",    "label": "Chrome",     "path": r"C:\Program Files\Google\Chrome\Application\chrome.exe"},
-    {"id": "vscode",    "label": "VS Code",    "path": r"C:\Program Files\Microsoft VS Code\Code.exe"},
-    {"id": "explorer",  "label": "Explorer",   "path": "explorer.exe"},
-    {"id": "spotify",   "label": "Spotify",    "path": str(Path(_APPDATA) / "Spotify" / "Spotify.exe")},
-    {"id": "notepad",   "label": "Notepad",    "path": "notepad.exe"},
-    {"id": "calc",      "label": "Calculator", "path": "calc.exe"},
-]
+
+def default_apps() -> list:
+    # One path per app was wrong on Mosam's own PC (18 Dec 2026): VS Code was
+    # the per-user install and Spotify the Microsoft Store one, so both keys
+    # would have done nothing. Each app now tries where its installers put it.
+    env = os.environ.get
+    program_files = env("ProgramFiles", r"C:\Program Files")
+    program_files_x86 = env("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    local = env("LOCALAPPDATA", "")
+    roaming = env("APPDATA", "")
+    chrome = os.path.join("Google", "Chrome", "Application", "chrome.exe")
+    return [
+        {"id": "chrome",   "label": "Chrome",     "path": _first_file(
+            os.path.join(program_files, chrome),
+            os.path.join(program_files_x86, chrome),
+            os.path.join(local, chrome))},
+        {"id": "vscode",   "label": "VS Code",    "path": _first_file(
+            os.path.join(local, "Programs", "Microsoft VS Code", "Code.exe"),
+            os.path.join(program_files, "Microsoft VS Code", "Code.exe"))},
+        {"id": "explorer", "label": "Explorer",   "path": "explorer.exe"},
+        {"id": "spotify",  "label": "Spotify",    "path": _first_file(
+            os.path.join(roaming, "Spotify", "Spotify.exe"),
+            os.path.join(local, "Microsoft", "WindowsApps", "Spotify.exe"))},
+        {"id": "notepad",  "label": "Notepad",    "path": "notepad.exe"},
+        {"id": "calc",     "label": "Calculator", "path": "calc.exe"},
+    ]
+
+
+def find_program(path: str) -> Optional[str]:
+    """Where a configured app really is, or None. A path with a folder must
+    exist; a bare name (explorer.exe) is looked up the way the shell would.
+    Quotes (Explorer's "Copy as path" adds them) and %VARIABLES% are allowed,
+    as they were when the shell read the path."""
+    path = os.path.expandvars((path or "").strip().strip('"'))
+    if not path:
+        return None
+    if os.path.dirname(path):
+        return path if os.path.isfile(path) else None
+    return shutil.which(path)
 
 
 class Actions:
@@ -50,7 +84,7 @@ class Actions:
             with open(self._config) as f:
                 return json.load(f)
         except Exception:
-            return list(DEFAULT_APPS)
+            return default_apps()
 
     def save_apps(self, apps: list) -> dict:
         self._apps = apps
@@ -142,8 +176,17 @@ class Actions:
         app = next((a for a in self._apps if a["id"] == app_id), None)
         if not app:
             raise ValueError(f'App "{app_id}" not configured')
+        program = find_program(app.get("path", ""))
+        if program is None:
+            # Through the shell, a file that isn't there still "starts": cmd
+            # prints its error to nobody, and the phone used to hear
+            # "launched" while nothing opened (found 18 Dec 2026).
+            name = app.get("label") or app_id
+            raise FileNotFoundError(
+                f"{name} isn't at {app.get('path') or 'its path'}. Fix it in Dacx on your PC."
+            )
         subprocess.Popen(
-            app["path"],
+            program,
             shell=True,
             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
         )

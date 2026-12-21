@@ -1,4 +1,5 @@
-# Analyzes the phone app and runs its layout, link and logic tests on every push and pull request.
+# Runs both halves' tests on every push and pull request: the phone app's
+# analyzer and its layout, link and logic tests, and the PC app's tests.
 name: Tests
 
 on:
@@ -24,3 +25,20 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze
       - run: flutter test
+
+  desktop:
+    # The PC half is Windows only. The tests swap the speakers, keys, programs,
+    # media session and Spotify for fakes, so nothing real is touched here.
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: desktop/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -t . -v
