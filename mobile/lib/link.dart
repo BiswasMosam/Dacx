@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/widgets.dart';
@@ -68,9 +69,39 @@ String waitText(int seconds) {
   return minutes == 1 ? 'a minute' : '$minutes minutes';
 }
 
+/// Where to ask for the PC: the whole network, and each of this phone's own
+/// networks by its broadcast address. dart:io gives no netmask, so a /24 is
+/// assumed, which is what home routers hand out.
+Future<List<InternetAddress>> broadcastTargets() async {
+  final out = <String>{'255.255.255.255'};
+  try {
+    for (final nic in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+      for (final a in nic.addresses) {
+        if (a.isLoopback || a.isLinkLocal) continue;
+        final b = a.rawAddress;
+        out.add('${b[0]}.${b[1]}.${b[2]}.255');
+      }
+    }
+  } catch (_) {
+    // The whole network still hears the question.
+  }
+  return [for (final a in out) InternetAddress(a)];
+}
+
+/// How long to wait for the PC to say where it is.
+const findWithin = Duration(milliseconds: 1500);
+
 /// The one WebSocket to the Dacx desktop app: pairing, request/reply, and
-/// reconnecting quietly when the WiFi blinks.
+/// reconnecting quietly when the WiFi blinks. When the saved address stops
+/// answering, it asks the network where the PC went (docs/protocol.md).
 class DeckLink extends ChangeNotifier {
+  /// [findAt] says where the question goes. Tests point it at loopback, so
+  /// no test asks the real network.
+  DeckLink({Future<List<InternetAddress>> Function()? findAt})
+      : _findAt = findAt ?? broadcastTargets;
+
+  final Future<List<InternetAddress>> Function() _findAt;
+
   LinkState _state = LinkState.unpaired;
   LinkState get state => _state;
   bool get online => state == LinkState.online;
@@ -93,6 +124,11 @@ class DeckLink extends ChangeNotifier {
 
   /// Seconds the PC said to wait, after too many wrong codes.
   int _lockedFor = 0;
+
+  /// The paired PC's id. Only an answer that carries it can move the phone to
+  /// a new address. Null with a PC from before Dacx 0.3.0, which is never
+  /// searched for.
+  String? _pcId;
 
   IOWebSocketChannel? _ch;
   StreamSubscription? _sub;
@@ -122,6 +158,7 @@ class DeckLink extends ChangeNotifier {
     final code = p.getString('pc.code');
     if (host == null || (key == null && code == null)) return;
     _key = key;
+    _pcId = p.getString('pc.id');
     _pc = PcAddress(host, p.getInt('pc.port') ?? PcAddress.defaultPort, code ?? '');
     pcName = p.getString('pc.name');
     _set(LinkState.reconnecting);
@@ -143,13 +180,15 @@ class DeckLink extends ChangeNotifier {
     } else {
       await p.setString('pc.code', pc.code);
     }
+    final id = _pcId;
+    if (id != null) await p.setString('pc.id', id);
     await p.setString('pc.name', name);
     await p.setString('pc.last', pc.label);
   }
 
   Future<void> _clearSaved() async {
     final p = await SharedPreferences.getInstance();
-    for (final k in ['pc.host', 'pc.port', 'pc.key', 'pc.code', 'pc.name']) {
+    for (final k in ['pc.host', 'pc.port', 'pc.key', 'pc.code', 'pc.id', 'pc.name']) {
       await p.remove(k);
     }
   }
@@ -161,6 +200,7 @@ class DeckLink extends ChangeNotifier {
     _teardown();
     _pc = pc;
     _key = null;
+    _pcId = null;
     lastAddress = pc.label;
     notice = null;
     _set(LinkState.connecting);
@@ -184,6 +224,7 @@ class DeckLink extends ChangeNotifier {
     _teardown();
     _pc = null;
     _key = null;
+    _pcId = null;
     pcName = null;
     await _clearSaved();
     _set(LinkState.unpaired);
@@ -246,8 +287,13 @@ class DeckLink extends ChangeNotifier {
       final host = reply['host'] as String? ?? '';
       pcName = host.isEmpty ? pc.host : host;
       final newKey = reply['key'];
-      if (newKey is String && newKey.isNotEmpty) {
-        _key = newKey;
+      final hasNewKey = newKey is String && newKey.isNotEmpty;
+      if (hasNewKey) _key = newKey;
+      // A phone paired before the PC gave ids learns it at its next sign-in.
+      final id = reply['pc'];
+      final hasNewId = id is String && id.isNotEmpty && id != _pcId;
+      if (hasNewId) _pcId = id;
+      if (hasNewKey || hasNewId) {
         await _save();
         if (session != _session) return _Open.cancelled;
       }
@@ -265,9 +311,10 @@ class DeckLink extends ChangeNotifier {
     _retry?.cancel();
     if (_pc == null || _dialing) return;
     _dialing = true;
-    final _Open r;
+    _Open r;
     try {
       r = await _open();
+      if (r == _Open.unreachable) r = await _lookAround();
     } finally {
       _dialing = false;
     }
@@ -287,6 +334,74 @@ class DeckLink extends ChangeNotifier {
     }
     final wait = Duration(seconds: min(8, 1 << min(_attempt++, 3)));
     _retry = Timer(wait, _dial);
+  }
+
+  /// The saved address stopped answering. The PC may have a new one, as the
+  /// router hands addresses out again, so ask the network. If the PC answers
+  /// from somewhere else, sign in there and keep that address.
+  Future<_Open> _lookAround() async {
+    final pc = _pc;
+    final id = _pcId;
+    final session = _session;
+    if (pc == null || id == null) return _Open.unreachable;
+    final there = await _find(pc, id);
+    if (session != _session) return _Open.cancelled;
+    if (there == null || (there.host == pc.host && there.port == pc.port)) {
+      return _Open.unreachable;
+    }
+    _pc = there;
+    final r = await _open();
+    if (r == _Open.ok) {
+      lastAddress = there.label;
+      await _save();
+    }
+    return r;
+  }
+
+  /// Asks every address [_findAt] gives, on UDP at the PC's port number, and
+  /// waits [findWithin] for the PC with [id] to answer. Null if it did not.
+  Future<PcAddress?> _find(PcAddress pc, String id) async {
+    RawDatagramSocket? socket;
+    try {
+      final s = socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      s.broadcastEnabled = true;
+      final found = Completer<PcAddress?>();
+      s.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final d = s.receive();
+        final here = d == null ? null : _here(d, id, pc.code);
+        if (here != null && !found.isCompleted) found.complete(here);
+      });
+      final ask = utf8.encode(jsonEncode({'type': 'find', 'v': protocolVersion}));
+      for (final to in await _findAt()) {
+        try {
+          s.send(ask, to, pc.port);
+        } on SocketException {
+          // One network down; the others may still have the PC.
+        }
+      }
+      return await found.future.timeout(findWithin, onTimeout: () => null);
+    } catch (_) {
+      // Best effort, like _open: whatever went wrong, nobody answered.
+      return null;
+    } finally {
+      socket?.close();
+    }
+  }
+
+  /// The PC's answer, if [d] is one from the PC with [id]. The address is
+  /// where the answer came from; the PC only says its port.
+  static PcAddress? _here(Datagram d, String id, String code) {
+    final Object? m;
+    try {
+      m = jsonDecode(utf8.decode(d.data));
+    } on FormatException {
+      return null;
+    }
+    if (m is! Map || m['type'] != 'here' || m['pc'] != id) return null;
+    final port = m['port'];
+    if (port is! int || port <= 0 || port > 65535) return null;
+    return PcAddress(d.address.address, port, code);
   }
 
   void _onData(int session, dynamic raw) {

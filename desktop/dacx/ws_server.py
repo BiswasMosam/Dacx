@@ -1,7 +1,9 @@
 """
 Async WebSocket server running in a daemon thread.
 Signs a phone in (its key, or the 6-digit code), then routes commands to
-registered callbacks. The handshake is described in docs/protocol.md.
+registered callbacks. Beside it, on the same port number over UDP, it tells a
+phone that is looking for it where it is. Both are described in
+docs/protocol.md.
 """
 
 import asyncio
@@ -18,8 +20,30 @@ from . import pairing as pairing_rules
 from .pairing import Pairing, tidy_name
 
 # 1 was the code alone, every time (Dacx Mobile 0.2.0, which sends no "v").
-# 2: the code once, then a key per phone.
+# 2: the code once, then a key per phone; a phone can look for its PC.
 PROTOCOL = 2
+
+
+class _Finder(asyncio.DatagramProtocol):
+    """Answers a phone that broadcasts {"type": "find"} on the network."""
+
+    def __init__(self, answer: Callable[[bytes], Optional[bytes]]):
+        self._answer = answer
+        self._transport: Optional[asyncio.DatagramTransport] = None
+
+    def connection_made(self, transport):
+        self._transport = transport
+
+    def datagram_received(self, data, addr):
+        reply = self._answer(data)
+        if reply and self._transport:
+            self._transport.sendto(reply, addr)
+
+    def error_received(self, exc):
+        # An answer to a phone that stopped listening comes back as "port
+        # unreachable". Python's Windows loop swallows that one and keeps
+        # listening (tests/test_find.py); nothing else is expected here.
+        pass
 
 
 class WsServer:
@@ -29,6 +53,7 @@ class WsServer:
         # 127.0.0.1); self.port holds the real one once the server is up.
         self.port = port
         self.host = host
+        self.find_port: Optional[int] = None   # UDP, the same number as port
         self.pairing = pairing or Pairing(None)
         self._clients: dict[str, dict] = {}   # id → {ws, name, ip, phone}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -107,7 +132,7 @@ class WsServer:
         if msg.get("type") != "auth":
             return {"type": "auth_fail", "reason": "wrong_code"}, None
         ok = {"type": "auth_ok", "clientId": client_id, "host": socket.gethostname(),
-              "v": PROTOCOL}
+              "v": PROTOCOL, "pc": self.pairing.pc_id}
 
         if "key" in msg:
             phone = self.pairing.check_key(msg.get("key"))
@@ -130,6 +155,20 @@ class WsServer:
         # pairing leaves the code as it is. The code still changes at a restart,
         # as it always did, and now also when another phone pairs or a lock starts.
         return ok, None
+
+    # ── Being found ───────────────────────────────────────────────────────────
+
+    def _answer_find(self, data: bytes) -> Optional[bytes]:
+        """The answer to a phone looking for its PC, or None. The phone keeps
+        this PC's id from pairing and takes only the answer that carries it."""
+        try:
+            msg = json.loads(data[:512])
+        except (ValueError, UnicodeDecodeError):
+            return None
+        if not isinstance(msg, dict) or msg.get("type") != "find":
+            return None
+        return json.dumps({"type": "here", "pc": self.pairing.pc_id, "port": self.port,
+                           "host": socket.gethostname(), "v": PROTOCOL}).encode()
 
     # ── Connection handler ────────────────────────────────────────────────────
 
@@ -194,12 +233,27 @@ class WsServer:
         # origins=[None]: only a client that sends no Origin header. Browsers
         # always send one, so a web page can't try codes or keys (F3, 18 Dec
         # 2026); the phone's dart:io socket sends none.
+        wanted = self.port
         async with serve(self._handle, self.host, self.port, origins=[None]) as server:
             self.port = server.sockets[0].getsockname()[1]
-            self._stopping = asyncio.get_running_loop().create_future()
+            loop = asyncio.get_running_loop()
+            finder = None
+            try:
+                # Port 0 (the tests) asks for any free one here too.
+                finder, _ = await loop.create_datagram_endpoint(
+                    lambda: _Finder(self._answer_find), local_addr=(self.host, wanted))
+                self.find_port = finder.get_extra_info("sockname")[1]
+            except OSError as e:
+                # The phone still reaches a PC whose address hasn't changed.
+                print(f"[Dacx] Can't answer phones looking for this PC: {e}")
+            self._stopping = loop.create_future()
             self._ready.set()
             print(f"[Dacx] WS server on {self._local_ip()}:{self.port}  code={self.pairing_code}")
-            await self._stopping
+            try:
+                await self._stopping
+            finally:
+                if finder:
+                    finder.close()
 
     def start_background(self):
         def _run():

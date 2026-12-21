@@ -31,7 +31,7 @@ flutter build apk --release --split-per-abi
 
 Release builds are signed with the key named in `mobile/android/key.properties`. The key and that file are kept out of git; without them the build falls back to the debug key. Keep the same key for every release so new versions install over the old one.
 
-Run the tests with `flutter test` (GitHub runs them, plus `flutter analyze`, on every push): 68 tests, covering QR and address parsing, the knob's "only the newest value" sender, the deck's grid maths, every screen at six phone and tablet sizes in both orientations (keys must reach the screen edges and stay near square), and the connection layer against a real local WebSocket server (pairing, wrong code, reply matching, reconnect, restore, the key kept across a PC restart, a forgotten phone, a lock, a phone saved by 0.2.0, a PC from before keys).
+Run the tests with `flutter test` (GitHub runs them, plus `flutter analyze`, on every push): 74 tests, covering QR and address parsing, the knob's "only the newest value" sender, the deck's grid maths, every screen at six phone and tablet sizes in both orientations (keys must reach the screen edges and stay near square), and the connection layer against a real local WebSocket server (pairing, wrong code, reply matching, reconnect, restore, the key kept across a PC restart, a forgotten phone, a lock, a phone saved by 0.2.0, a PC from before keys, a PC found at a new address, an answer from another PC ignored).
 
 ## The phone app
 
@@ -75,7 +75,7 @@ desktop/
 └── tests/                # The real server and wiring, with a fake PC underneath
 ```
 
-Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing and keys, the lock after wrong codes, a web page refused, replies matched to taps, the knob, Pause that never toggles, app keys, Spotify's errors. The speakers, keys, programs, media session and Spotify are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
+Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing and keys, the lock after wrong codes, a web page refused, finding the PC on the network, replies matched to taps, the knob, Pause that never toggles, app keys, Spotify's errors. The speakers, keys, programs, media session and Spotify are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
 
 ## Tech stack
 

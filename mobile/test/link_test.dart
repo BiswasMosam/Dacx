@@ -7,11 +7,21 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// A stand-in for the desktop's WebSocket server, speaking the same protocol.
 class FakePc {
-  FakePc({this.keys = true, Set<String>? known}) : issued = known ?? {};
+  FakePc({this.keys = true, Set<String>? known, this.id = 'pc-test'}) : issued = known ?? {};
 
   /// false: a PC from before keys (Dacx 0.2.0), which takes the code every time.
   final bool keys;
   String code = '123456';
+
+  /// The id it gives at sign-in. null: a PC from before ids.
+  final String? id;
+
+  /// Who it says it is when a phone asks the network, if not [id].
+  String? answerAs;
+
+  /// Every question it heard on UDP.
+  final finds = <Object?>[];
+  RawDatagramSocket? _udp;
 
   /// Above 0, codes are refused as locked, as after five wrong ones.
   int lockedFor = 0;
@@ -28,6 +38,19 @@ class FakePc {
 
   Future<void> start({int port = 0}) async {
     _http = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
+    // Like the desktop: UDP on the same port number, answering "find".
+    final udp = _udp = await RawDatagramSocket.bind(InternetAddress.loopbackIPv4, _http!.port);
+    udp.listen((event) {
+      final d = event == RawSocketEvent.read ? udp.receive() : null;
+      if (d == null) return;
+      final m = jsonDecode(utf8.decode(d.data));
+      finds.add(m);
+      final who = answerAs ?? id;
+      if (m is Map && m['type'] == 'find' && who != null) {
+        udp.send(utf8.encode(jsonEncode({'type': 'here', 'pc': who, 'port': this.port, 'host': 'TestPC', 'v': 2})),
+            d.address, d.port);
+      }
+    });
     _http!.listen((req) async {
       origins.add(req.headers.value('origin'));
       final ws = await WebSocketTransformer.upgrade(req);
@@ -62,7 +85,7 @@ class FakePc {
 
   /// The rules of desktop/dacx/ws_server.py, with nothing else in the way.
   Map<String, dynamic> _signIn(Map<String, dynamic> m) {
-    const ok = {'type': 'auth_ok', 'clientId': 'c1', 'host': 'TestPC'};
+    final ok = <String, dynamic>{'type': 'auth_ok', 'clientId': 'c1', 'host': 'TestPC', if (keys && id != null) 'pc': id};
     if (m['type'] != 'auth') return {'type': 'auth_fail', 'reason': 'wrong_code'};
     if (keys && m.containsKey('key')) {
       return issued.contains(m['key'])
@@ -94,7 +117,10 @@ class FakePc {
     await dropAll();
   }
 
-  Future<void> stop() async => _http?.close(force: true);
+  Future<void> stop() async {
+    _udp?.close();
+    await _http?.close(force: true);
+  }
 }
 
 Future<void> until(bool Function() ok, {Duration within = const Duration(seconds: 6)}) async {
@@ -118,6 +144,9 @@ void main() {
 
   PcAddress addr([String? code]) => PcAddress('127.0.0.1', pc.port, code ?? pc.code);
 
+  /// A link that looks for its PC on loopback only, never on the real network.
+  DeckLink newLink() => DeckLink(findAt: () async => [InternetAddress.loopbackIPv4]);
+
   Future<SharedPreferences> saved() => SharedPreferences.getInstance();
 
   /// The PC closes and opens again on the same port, keeping its phones.
@@ -132,7 +161,7 @@ void main() {
   }
 
   test('wrong code is refused and nothing is saved', () async {
-    final link = DeckLink();
+    final link = newLink();
     final err = await link.pair(addr('000000'));
     expect(err, contains("didn't match"));
     expect(link.state, LinkState.unpaired);
@@ -141,7 +170,7 @@ void main() {
   });
 
   test('nobody listening gives a reachability message', () async {
-    final link = DeckLink();
+    final link = newLink();
     final err = await link.pair(const PcAddress('127.0.0.1', 1, '123456'));
     expect(err, contains("Couldn't reach"));
     expect(link.state, LinkState.unpaired);
@@ -149,7 +178,7 @@ void main() {
   });
 
   test('pairs, saves the PC, and matches replies to requests by id', () async {
-    final link = DeckLink();
+    final link = newLink();
     expect(await link.pair(addr()), isNull);
     expect(link.state, LinkState.online);
     expect(link.pcName, 'TestPC');
@@ -166,7 +195,7 @@ void main() {
   });
 
   test('reconnects on its own after the socket drops', () async {
-    final link = DeckLink();
+    final link = newLink();
     await link.pair(addr());
     await pc.dropAll();
     await until(() => link.state == LinkState.reconnecting);
@@ -176,7 +205,7 @@ void main() {
   });
 
   test('a tap during a reconnect waits for the link instead of failing', () async {
-    final link = DeckLink();
+    final link = newLink();
     await link.pair(addr());
     final port = pc.port;
     final known = {...pc.issued};
@@ -194,11 +223,11 @@ void main() {
   });
 
   test('restore() reconnects to the saved PC', () async {
-    final first = DeckLink();
+    final first = newLink();
     await first.pair(addr());
     first.dispose();
 
-    final link = DeckLink();
+    final link = newLink();
     await link.restore();
     expect(link.state, isNot(LinkState.unpaired));
     await until(() => link.online);
@@ -211,7 +240,7 @@ void main() {
   // start, so the phone was sent back to pairing every morning (F4, 18 Dec).
 
   test('pairing keeps the key the PC gave, never the code', () async {
-    final link = DeckLink();
+    final link = newLink();
     expect(await link.pair(addr()), isNull);
     expect(pc.signIns.single, {'type': 'auth', 'code': '123456', 'name': 'Dacx Mobile', 'v': 2});
     final prefs = await saved();
@@ -221,12 +250,12 @@ void main() {
   });
 
   test('a restarted PC with a new code still lets the phone in', () async {
-    final first = DeckLink();
+    final first = newLink();
     await first.pair(addr());
     first.dispose();
 
     await restartPc();
-    final link = DeckLink();
+    final link = newLink();
     await link.restore();
     await until(() => link.online);
     expect(pc.signIns.single['key'], (await saved()).getString('pc.key'));
@@ -236,7 +265,7 @@ void main() {
   });
 
   test('a phone the PC forgot goes back to pairing and says why', () async {
-    final link = DeckLink();
+    final link = newLink();
     await link.pair(addr());
     await pc.forgetAll();
     await until(() => link.state == LinkState.unpaired);
@@ -247,7 +276,7 @@ void main() {
   });
 
   test('after too many wrong codes it says how long to wait', () async {
-    final link = DeckLink();
+    final link = newLink();
     pc.lockedFor = 30;
     expect(await link.pair(addr()),
         'Too many wrong codes. Try again in 30 seconds, with the new code on your PC.');
@@ -262,7 +291,7 @@ void main() {
       'pc.host': '127.0.0.1', 'pc.port': pc.port, 'pc.code': '123456',
       'pc.name': 'TestPC', 'pc.last': '127.0.0.1:${pc.port}',
     });
-    final first = DeckLink();
+    final first = newLink();
     await first.restore();
     await until(() => first.online);
     final prefs = await saved();
@@ -271,17 +300,117 @@ void main() {
     first.dispose();
 
     await restartPc();
-    final link = DeckLink();
+    final link = newLink();
     await link.restore();
     await until(() => link.online);
     link.dispose();
   });
 
   test('the phone sends no Origin header, which the PC would refuse', () async {
-    final link = DeckLink();
+    final link = newLink();
     await link.pair(addr());
     expect(pc.origins, [null]);
     link.dispose();
+  });
+
+  // ── The phone finds the PC (Dacx 0.3.0) ───────────────────────────────────
+  // Until then a PC that got a new address from the router was lost until the
+  // phone was paired again by hand (18 Dec plan, A3).
+
+  /// The router gave the PC another address while the phone was away.
+  Future<void> pcMoved() async => (await saved()).setString('pc.host', '127.0.0.2');
+
+  group('finding the PC', () {
+    test('pairing keeps the id the PC gave', () async {
+      final link = newLink();
+      await link.pair(addr());
+      expect((await saved()).getString('pc.id'), 'pc-test');
+      link.dispose();
+    });
+
+    test('a PC at a new address is found, and the new address kept', () async {
+      final first = newLink();
+      await first.pair(addr());
+      first.dispose();
+      await pcMoved();
+
+      final link = newLink();
+      await link.restore();
+      await until(() => link.online);
+      expect(pc.finds, [{'type': 'find', 'v': 2}]);
+      final prefs = await saved();
+      expect(prefs.getString('pc.host'), '127.0.0.1');
+      expect(link.lastAddress, '127.0.0.1:${pc.port}');
+      expect(pc.signIns.last['key'], prefs.getString('pc.key'));
+      expect((await link.send('media'))['echo'], 'media');
+      link.dispose();
+    });
+
+    test('an answer from another PC is not followed', () async {
+      final first = newLink();
+      await first.pair(addr());
+      first.dispose();
+      await pcMoved();
+      pc.answerAs = 'another-pc';
+
+      final link = newLink();
+      await link.restore();
+      await until(() => pc.finds.isNotEmpty);
+      await Future<void>.delayed(findWithin + const Duration(milliseconds: 500));
+      expect(link.state, LinkState.reconnecting);
+      expect((await saved()).getString('pc.host'), '127.0.0.2');
+      link.dispose();
+    });
+
+    test('a PC that gave no id is never searched for', () async {
+      await pc.stop();
+      pc = FakePc(id: null);
+      await pc.start();
+      final first = newLink();
+      await first.pair(addr());
+      expect((await saved()).getString('pc.id'), isNull);
+      first.dispose();
+      await pcMoved();
+
+      final link = newLink();
+      await link.restore();
+      await Future<void>.delayed(const Duration(seconds: 3));
+      expect(pc.finds, isEmpty);
+      expect(link.state, LinkState.reconnecting);
+      link.dispose();
+    });
+
+    test('a phone paired before ids learns the id at its next sign-in', () async {
+      await pc.stop();
+      pc = FakePc(id: null);
+      await pc.start();
+      final first = newLink();
+      await first.pair(addr());
+      first.dispose();
+
+      final port = pc.port;
+      final known = {...pc.issued};
+      await pc.stop();
+      pc = FakePc(known: known);
+      await pc.start(port: port);
+      final link = newLink();
+      await link.restore();
+      await until(() => link.online);
+      expect((await saved()).getString('pc.id'), 'pc-test');
+      link.dispose();
+    });
+
+    test('the question goes to the whole network and to each network the phone is on', () async {
+      final to = [for (final a in await broadcastTargets()) a.address];
+      expect(to.first, '255.255.255.255');
+      for (final nic in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+        for (final a in nic.addresses.where((a) => !a.isLoopback && !a.isLinkLocal)) {
+          final b = a.rawAddress;
+          expect(to, contains('${b[0]}.${b[1]}.${b[2]}.255'));
+        }
+      }
+      expect(to.every((a) => a.endsWith('.255')), isTrue);
+    });
   });
 
   // ── A PC from before keys (Dacx 0.2.0) ────────────────────────────────────
@@ -294,25 +423,25 @@ void main() {
     });
 
     test('pairs and reconnects with the code', () async {
-      final first = DeckLink();
+      final first = newLink();
       expect(await first.pair(addr()), isNull);
       expect((await saved()).getString('pc.code'), '123456');
       expect((await saved()).getString('pc.key'), isNull);
       first.dispose();
 
-      final link = DeckLink();
+      final link = newLink();
       await link.restore();
       await until(() => link.online);
       link.dispose();
     });
 
     test('with a new code sends the phone back to pairing, address kept', () async {
-      final first = DeckLink();
+      final first = newLink();
       await first.pair(addr());
       first.dispose();
 
       pc.code = '654321'; // the desktop restarted
-      final link = DeckLink();
+      final link = newLink();
       await link.restore();
       await until(() => link.state == LinkState.unpaired);
       expect(link.notice, 'TestPC has a new pairing code. Scan it again.');

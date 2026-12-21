@@ -63,7 +63,10 @@ class Pairing:
         self._locks = 0             # locks in a row
         self._locked_until = 0.0
         self._mutex = threading.Lock()   # the server's thread pairs; the window forgets
-        self._phones = self._load()
+        # pc_id: this PC, for a paired phone that looks for it on the network
+        # when its saved address stops answering. Not a secret: the PC tells
+        # anyone who asks. Kept in phones.json from the first pairing on.
+        self.pc_id, self._phones = self._load()
 
     # ── The code on the screen ────────────────────────────────────────────────
 
@@ -135,25 +138,31 @@ class Pairing:
 
     # ── phones.json ───────────────────────────────────────────────────────────
 
-    def _load(self) -> list:
+    def _load(self) -> tuple[str, list]:
+        fresh = secrets.token_hex(8)
         if not self.path:
-            return []
+            return fresh, []
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
-            return [p for p in data.get("phones", [])
-                    if isinstance(p, dict) and p.get("id") and p.get("keyHash")]
+            pc_id = data.get("pc")
+            phones = [p for p in data.get("phones", [])
+                      if isinstance(p, dict) and p.get("id") and p.get("keyHash")]
+            # A file from before ids gets one here. It is on disk before any
+            # phone hears it: a phone learns it only at a pairing or a key
+            # sign-in, and both save the file.
+            return (pc_id if isinstance(pc_id, str) and pc_id else fresh), phones
         except FileNotFoundError:
-            return []
+            return fresh, []
         except Exception:
             # An unreadable file lets no phone in. Each pairs again with the
             # code, and the next pairing writes a good file.
-            return []
+            return fresh, []
 
     def _save(self):
         if not self.path:
             return
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"phones": self._phones}, f, indent=2)
+            json.dump({"pc": self.pc_id, "phones": self._phones}, f, indent=2)
         os.replace(tmp, self.path)   # never a half-written file
