@@ -1,54 +1,73 @@
-"""Draws the Dacx launcher icon: a tiny 2 x 2 deck with two lit keys.
-Run from mobile/: python assets/icon/make_icon.py, then dart run flutter_launcher_icons."""
-from PIL import Image, ImageDraw, ImageFilter
+"""Draws the Dacx mark: a 2 x 2 deck with one key picked, held in the canvas
+selection box, the way you pick a slot in the PC window to fill it.
+
+Writes the phone's launcher images and the PC's dacx.ico. Run from anywhere:
+    python mobile/assets/icon/make_icon.py
+then, in mobile/:
+    dart run flutter_launcher_icons
+"""
+import os
+
+from PIL import Image, ImageDraw
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ICO = os.path.join(HERE, "..", "..", "..", "desktop", "dacx", "assets", "dacx.ico")
 
 S = 1024
-BG = (6, 6, 8)
-VIOLET, VIOLET_DEEP, GREEN = (139, 92, 246), (76, 29, 149), (30, 215, 96)
+BG = (10, 10, 11)          # the canvas
+KEY = (36, 36, 44)         # an empty key
+VIOLET = (139, 92, 246)    # the picked key and the selection
+HANDLE = (244, 244, 248)
 
 
-def keys(size, area):
-    """Four keys inside a square area (x0, y0, side), transparent background."""
+def mark(size, width, handles=True, tile=None):
+    """The mark centred on a size x size image, the deck `width` wide.
+    tile: draw a rounded canvas tile behind it, with this corner radius (0 to 0.5)."""
     img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    x0, y0, side = area
-    gap = side * 0.08
-    k = (side - gap) / 2
-    glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
     d = ImageDraw.Draw(img)
-    for i, (cx, cy) in enumerate([(0, 0), (1, 0), (0, 1), (1, 1)]):
-        x, y = x0 + cx * (k + gap), y0 + cy * (k + gap)
+    if tile is not None:
+        d.rounded_rectangle([0, 0, size - 1, size - 1], size * tile, fill=BG + (255,))
+    gap = width * 0.12
+    k = (width - gap) / 2
+    x0 = y0 = (size - width) / 2
+    picked = None
+    for i in range(4):
+        c, r = i % 2, i // 2
+        x, y = x0 + c * (k + gap), y0 + r * (k + gap)
         box = [x, y, x + k, y + k]
-        r = k * 0.2
-        if i == 0:
-            gd.rounded_rectangle(box, r, fill=VIOLET + (150,))
-        if i == 3:
-            gd.rounded_rectangle(box, r, fill=GREEN + (110,))
-        d.rounded_rectangle(box, r, fill=(28, 28, 35, 255), outline=(52, 52, 62, 255), width=max(2, int(k * 0.02)))
-        inset = k * 0.08
-        lcd = [x + inset, y + inset, x + k - inset, y + k - inset]
-        if i == 0:
-            # violet LCD with a play triangle
-            d.rounded_rectangle(lcd, r * 0.7, fill=VIOLET_DEEP + (255,))
-            cx_, cy_, t = x + k / 2, y + k / 2, k * 0.2
-            d.polygon([(cx_ - t * 0.7, cy_ - t), (cx_ - t * 0.7, cy_ + t), (cx_ + t, cy_)], fill=(245, 245, 250, 255))
-        elif i == 3:
-            d.rounded_rectangle(lcd, r * 0.7, fill=(10, 60, 30, 255))
-            c = k * 0.2
-            d.ellipse([x + k / 2 - c, y + k / 2 - c, x + k / 2 + c, y + k / 2 + c], fill=GREEN + (255,))
-        else:
-            d.rounded_rectangle(lcd, r * 0.7, fill=(8, 8, 10, 255))
-    glow = glow.filter(ImageFilter.GaussianBlur(size * 0.03))
-    return Image.alpha_composite(glow, img)
+        on = (c, r) == (1, 0)
+        d.rounded_rectangle(box, k * 0.18, fill=(VIOLET if on else KEY) + (255,))
+        if on:
+            picked = box
+    # The selection: a thin frame halfway into the gap, square handles on its corners.
+    x0, y0, x1, y1 = picked
+    o = gap * 0.45
+    line = max(1, round(width * 0.022))
+    d.rectangle([x0 - o, y0 - o, x1 + o, y1 + o], outline=VIOLET + (255,), width=line)
+    if handles:
+        h = width * 0.075
+        for cx, cy in ((x0 - o, y0 - o), (x1 + o, y0 - o), (x0 - o, y1 + o), (x1 + o, y1 + o)):
+            d.rectangle([cx - h / 2, cy - h / 2, cx + h / 2, cy + h / 2],
+                        fill=HANDLE + (255,), outline=VIOLET + (255,), width=line)
+    return img
 
 
-# Full icon (legacy launchers): rounded dark tile with the deck.
-full = Image.new("RGBA", (S, S), (0, 0, 0, 0))
-ImageDraw.Draw(full).rounded_rectangle([0, 0, S - 1, S - 1], S * 0.22, fill=BG + (255,))
-full = Image.alpha_composite(full, keys(S, (S * 0.2, S * 0.2, S * 0.6)))
-full.save("assets/icon/icon.png")
+def small(n):
+    """Taskbar and tray sizes: drawn at 8x without handles (they would be a smudge), then scaled."""
+    big = mark(n * 8, n * 8 * 0.66, handles=n >= 32, tile=0.22)
+    return big.resize((n, n), Image.LANCZOS)
 
-# Adaptive icon: the launcher masks to ~66% of the canvas, so keep the deck small.
-keys(S, (S * 0.25, S * 0.25, S * 0.5)).save("assets/icon/icon_foreground.png")
-Image.new("RGBA", (S, S), BG + (255,)).save("assets/icon/icon_background.png")
-print("icons written")
+
+if __name__ == "__main__":
+    # Phone, older launchers: the mark on a rounded canvas tile.
+    mark(S, S * 0.56, tile=0.22).save(os.path.join(HERE, "icon.png"))
+    # Phone, adaptive icon: the launcher may cut a circle 66/108 of the canvas wide,
+    # so the mark (handles included) stays inside it. The inset is 0 in pubspec.yaml.
+    mark(S, S * 0.36).save(os.path.join(HERE, "icon_foreground.png"))
+    Image.new("RGBA", (S, S), BG + (255,)).save(os.path.join(HERE, "icon_background.png"))
+    # PC: one .ico with every size Windows asks for, each drawn for its size.
+    sizes = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+    frames = [small(n) for n in sizes]
+    frames[-1].save(os.path.abspath(ICO), format="ICO", sizes=[(n, n) for n in sizes],
+                    append_images=frames[:-1])
+    print("icons written")

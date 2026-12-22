@@ -56,36 +56,54 @@ class SideRail extends StatelessWidget {
   }
 }
 
-/// The app mark: a tiny 2 × 2 deck, the same as the launcher icon.
+/// The app mark, the same as the launcher icon: a 2 × 2 deck with one key
+/// picked, held in the canvas selection box.
 class _Logo extends StatelessWidget {
   const _Logo();
 
   @override
   Widget build(BuildContext context) {
-    Widget cell(Color c) => Container(
-          width: 15,
-          height: 15,
-          decoration: BoxDecoration(color: c, borderRadius: BorderRadius.circular(4)),
-        );
-    return SizedBox(
+    return const SizedBox(
       height: 44,
-      child: Center(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Row(mainAxisSize: MainAxisSize.min, children: [
-            cell(Deck.accent),
-            const SizedBox(width: 4),
-            cell(const Color(0xFF1E1E25)),
-          ]),
-          const SizedBox(height: 4),
-          Row(mainAxisSize: MainAxisSize.min, children: [
-            cell(const Color(0xFF1E1E25)),
-            const SizedBox(width: 4),
-            cell(Sp.green),
-          ]),
-        ]),
-      ),
+      child: Center(child: CustomPaint(size: Size(34, 34), painter: _MarkPainter())),
     );
   }
+}
+
+class _MarkPainter extends CustomPainter {
+  const _MarkPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final gap = w * 0.12;
+    final k = (w - gap) / 2;
+    final fill = Paint();
+    Rect picked = Rect.zero;
+    for (var i = 0; i < 4; i++) {
+      final c = i % 2, r = i ~/ 2;
+      final box = Rect.fromLTWH(c * (k + gap), r * (k + gap), k, k);
+      final on = c == 1 && r == 0;
+      fill.color = on ? Deck.accent : const Color(0xFF24242C);
+      canvas.drawRRect(RRect.fromRectAndRadius(box, Radius.circular(k * 0.18)), fill);
+      if (on) picked = box;
+    }
+    final line = Paint()
+      ..color = Deck.accent
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+    final frame = picked.inflate(gap * 0.45);
+    canvas.drawRect(frame, line);
+    final h = w * 0.085;
+    for (final p in [frame.topLeft, frame.topRight, frame.bottomLeft, frame.bottomRight]) {
+      final handle = Rect.fromCenter(center: p, width: h, height: h);
+      canvas.drawRect(handle, Paint()..color = const Color(0xFFF4F4F8));
+      canvas.drawRect(handle, line);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 /// The PC's name written up the rail over a status light. Green when

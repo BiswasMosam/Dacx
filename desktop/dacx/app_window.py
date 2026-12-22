@@ -172,15 +172,31 @@ class AppWindow(ctk.CTk):
 
     # ── Layout: rail, canvas, panel ───────────────────────────────────────────
 
+    @staticmethod
+    def _draw_mark(cv, x, y, w):
+        """The Dacx mark, as on the phone and the icons: a 2 x 2 deck with the
+        top right key picked, held in the selection box."""
+        gap = round(w * 0.12)
+        k = (w - gap) // 2
+        for i in range(4):
+            c, r = i % 2, i // 2
+            x0, y0 = x + c * (k + gap), y + r * (k + gap)
+            cv.create_rectangle(x0, y0, x0 + k, y0 + k, outline="",
+                                fill=ACCENT if (c, r) == (1, 0) else "#24242C")
+        o = 2
+        fx0, fy0, fx1, fy1 = x + k + gap - o, y - o, x + 2 * k + gap + o, y + k + o
+        cv.create_rectangle(fx0, fy0, fx1, fy1, outline=ACCENT, width=1)
+        for hx, hy in ((fx0, fy0), (fx1, fy0), (fx0, fy1), (fx1, fy1)):
+            cv.create_rectangle(hx - 1.5, hy - 1.5, hx + 1.5, hy + 1.5,
+                                fill="#F4F4F8", outline=ACCENT)
+
     def _build(self):
         W, H, R, P = self.W, self.H, self.RAIL, self.PANEL
 
         # The rail, as on the phone: the mark, the page name, the link light.
         self._rail = tk.Canvas(self, width=R, height=H, bg=RAIL_BG, highlightthickness=0)
         self._rail.place(x=0, y=0)
-        for i, c in enumerate((ACCENT, "#1E1E25", "#1E1E25", "#1E1E25")):
-            x0, y0 = 13 + (i % 2) * 17, 16 + (i // 2) * 17
-            self._rail.create_rectangle(x0, y0, x0 + 13, y0 + 13, fill=c, outline="")
+        self._draw_mark(self._rail, 12, 16, 32)
         self._rail.create_text(R // 2, 96, text="DECK", angle=90, anchor="e",
                                font=(MONO, 10, "bold"), fill=TEXT)
         self._rail_dot = self._rail.create_oval(R // 2 - 4, H - 30, R // 2 + 4, H - 22,
