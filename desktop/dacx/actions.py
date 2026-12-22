@@ -65,6 +65,8 @@ def find_program(path: str) -> Optional[str]:
     path = os.path.expandvars((path or "").strip().strip('"'))
     if not path:
         return None
+    if path.lower().startswith("shell:appsfolder\\"):
+        return path          # a Store app or a game: Windows finds it (apps.py)
     if os.path.dirname(path):
         return path if os.path.isfile(path) else None
     return shutil.which(path)

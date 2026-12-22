@@ -26,6 +26,7 @@ from unittest import mock
 import spotipy
 import spotipy.oauth2
 
+import dacx.apps as apps
 import dacx.keys as keys
 import dacx.media_ctrl as media_ctrl
 
@@ -59,6 +60,10 @@ def _install():
         # Reading the windows changes nothing, but a test that read the real
         # ones would pass or fail with whatever is open on this PC.
         mock.patch.object(keys, "top_windows", _trap("looked at the PC's windows")),
+        # The Start menu's apps and their icons: read-only, but what this PC
+        # has installed must not decide a test.
+        mock.patch.object(apps, "start_menu", _trap("read the Start menu")),
+        mock.patch.object(apps, "shell_icon", _trap("read a Start menu icon")),
         mock.patch.object(spotipy.Spotify, "_internal_call", _trap("called Spotify")),
         mock.patch.object(spotipy.oauth2.SpotifyOAuth, "get_access_token", _trap("asked Spotify for a token")),
         mock.patch.object(spotipy.oauth2.SpotifyOAuth, "refresh_access_token", _trap("asked Spotify for a token")),

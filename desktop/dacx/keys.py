@@ -21,6 +21,7 @@ from ctypes import wintypes as wt
 from typing import Optional
 
 from .actions import _com_init, find_program
+from .apps import icon_of, is_shell, runs_from
 from .deck import Deck
 
 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x0001, 0x0002
@@ -41,6 +42,7 @@ if sys.platform == "win32":
     _dwm = ctypes.WinDLL("dwmapi")
     _ENUM = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
     _u32.EnumWindows.argtypes = [_ENUM, wt.LPARAM]
+    _u32.EnumChildWindows.argtypes = [wt.HWND, _ENUM, wt.LPARAM]
     _u32.IsWindowVisible.argtypes = [wt.HWND]
     _u32.GetWindow.argtypes = [wt.HWND, wt.UINT]
     _u32.GetWindow.restype = wt.HWND
@@ -107,12 +109,32 @@ def top_windows() -> list:
         pid = wt.DWORD()
         _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         path = _process_path(pid.value)
+        if path and os.path.basename(path).lower() == "applicationframehost.exe":
+            path = _hosted_app(hwnd, pid.value) or path
         if path:
             found.append((hwnd, path))
         return True
 
     _u32.EnumWindows(_ENUM(visit), 0)
     return found
+
+
+def _hosted_app(frame, host_pid: int) -> Optional[str]:
+    """A Store app like Calculator draws inside a window that belongs to
+    ApplicationFrameHost.exe; the app's own process owns a window inside it
+    (found 22 Dec 2026: a second press opened a second Calculator)."""
+    inner = []
+
+    def visit(child, _):
+        pid = wt.DWORD()
+        _u32.GetWindowThreadProcessId(child, ctypes.byref(pid))
+        if pid.value != host_pid:
+            inner.append(_process_path(pid.value))
+            return False
+        return True
+
+    _u32.EnumChildWindows(frame, _ENUM(visit), 0)
+    return inner[0] if inner else None
 
 
 def _same_program(running: str, wanted: str) -> bool:
@@ -263,7 +285,7 @@ class Keys:
 
     def icon(self, k: dict) -> Optional[bytes]:
         """An app key's icon as a PNG, for the phone and the PC window."""
-        png = self._icons.get(k["path"]) or app_icon(k["path"]) or self._running_icon(k)
+        png = self._icons.get(k["path"]) or icon_of(k["path"]) or self._running_icon(k)
         if png:
             self._icons[k["path"]] = png
         return png
@@ -275,7 +297,7 @@ class Keys:
         the app has been opened."""
         program = find_program(k["path"]) or k["path"]
         for _, running in top_windows():
-            if _same_program(running, program):
+            if runs_from(running, program) if is_shell(program) else _same_program(running, program):
                 return app_icon(running)
         return None
 
@@ -315,13 +337,15 @@ class Keys:
             # "launched" while nothing opened (found 18 Dec 2026).
             raise FileNotFoundError(
                 f"{k['label']} isn't at {k['path']}. Fix it in Dacx on your PC.")
+        listed = is_shell(program)
         for hwnd, running in top_windows():
-            if _same_program(running, program):
+            if runs_from(running, program) if listed else _same_program(running, program):
                 bring_forward(hwnd)
                 return {"focused": k["id"]}
         subprocess.Popen(
-            program,
-            shell=True,
+            # A Store app or a game opens the way the Start menu opens it.
+            ["explorer.exe", program] if listed else program,
+            shell=not listed,
             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
         )
         return {"opened": k["id"]}

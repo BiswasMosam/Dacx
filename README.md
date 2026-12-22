@@ -27,7 +27,7 @@ The whole screen is keys, edge to edge. Turn the phone and the grid rearranges i
 
 Keys show what is happening on the PC: Media lights up while something plays, and Spotify wears the current album art.
 
-You fill the deck on the PC. Click a slot in the Dacx window and choose what it does: open an app (or bring it to the front if it is open already, with its own icon on the key), mute the mic, take a screenshot, lock the PC, turn the screen off, press any key combination you record, or turn the brightness. Drag a key to move it. The phone changes the moment you do.
+You fill the deck on the PC. Click a slot in the Dacx window and choose what it does: open an app or a game, picked by its icon from everything in your Start menu (or brought to the front if it is open already), mute the mic, take a screenshot, lock the PC, turn the screen off, press any key combination you record, or turn the brightness. Drag a key to move it. The phone changes the moment you do.
 
 <p align="center">
   <img src="docs/screens/pc_window.jpg" width="100%" alt="The Dacx window on the PC: the same deck laid out 7 by 3, the Copy key picked in an orange selection box, and a side panel to set what it does, its keys, label and colour.">

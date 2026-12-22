@@ -117,7 +117,9 @@ def clean_key(k) -> dict:
         if not path:
             raise ValueError("An app key needs a program")
         out["path"] = path
-        out["label"] = label or os.path.splitext(os.path.basename(path.strip('"')))[0] or "App"
+        # A Store app or a game (apps.py) is named by the picker; its id is no name.
+        out["label"] = label or ("App" if path.lower().startswith("shell:appsfolder\\")
+                                 else os.path.splitext(os.path.basename(path.strip('"')))[0] or "App")
     elif kind == "pc":
         if k.get("action") not in PC_ACTIONS:
             raise ValueError(f"Unknown PC action: {k.get('action')}")

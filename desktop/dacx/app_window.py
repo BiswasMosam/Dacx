@@ -14,12 +14,14 @@ mono for status, Anton for the pairing code.
 """
 
 import ctypes
+import io
 import os
 import socket
 import sys
 import threading
 import time
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import filedialog
 from typing import TYPE_CHECKING, Optional
 
@@ -27,6 +29,7 @@ import customtkinter as ctk
 import qrcode
 from PIL import Image, ImageTk
 
+from . import apps
 from . import keyface as kf
 from .deck import PAGES, PC_ACTIONS, MODIFIERS
 
@@ -119,6 +122,19 @@ class AppWindow(ctk.CTk):
         self._recording = False
         self._held: set[int] = set()
         self._label_after = None
+        # The App picker: the Start menu's list, read in the background and
+        # kept a couple of minutes; icons as they come, by path.
+        self._apps: Optional[list] = None
+        self._apps_when = 0.0
+        self._apps_loading = False
+        self._app_icons: dict = {}            # path → PIL image or None
+        self._app_photos: dict = {}           # path → PhotoImage
+        self._icon_queue: list = []
+        self._icon_lock = threading.Lock()
+        self._icon_busy = False
+        self._picker: Optional[dict] = None
+        self._picker_keep: Optional[tuple] = None
+        self._icon_wait: set = set()          # app key paths whose icon is being read
 
         self._build()
         self._show_pc_panel()
@@ -267,13 +283,30 @@ class AppWindow(ctk.CTk):
         from .deck import public_key
         pub = public_key(key)
         muted = self._mic_muted.get(key["id"], False)
-        icon = self._keys.icon(key) if key["kind"] == "app" else None
+        icon = self._app_key_icon(key) if key["kind"] == "app" else None
         sig = (repr(sorted(pub.items())), size, muted, bool(icon))
         if sig not in self._images:
             if len(self._images) > 300:
                 self._images.clear()
             self._images[sig] = ImageTk.PhotoImage(kf.render(pub, size, icon, mic_muted=muted))
         return self._images[sig]
+
+    def _app_key_icon(self, key: dict):
+        """A Store app's or a game's icon comes from the shell, which can take
+        a while: it is read on a worker thread and the deck drawn again."""
+        if not apps.is_shell(key["path"]) or key["path"] in self._keys._icons:
+            return self._keys.icon(key)
+        if key["path"] not in self._icon_wait:
+            self._icon_wait.add(key["path"])
+
+            def work(k=dict(key)):
+                try:
+                    self._keys.icon(k)
+                except Exception:
+                    pass
+                self._on_tk(self._draw)
+            threading.Thread(target=work, daemon=True).start()
+        return None
 
     def _draw(self):
         cv = self._cv
@@ -539,14 +572,17 @@ class AppWindow(ctk.CTk):
         grid.columnconfigure((0, 1), weight=1)
 
     def _app_fields(self, area, slot, key):
-        _caps(area, "Program").pack(fill="x")
+        """The App key: every app and game in the Start menu with its icon,
+        to click (22 Dec 2026). Browse, or a path typed in the search, is
+        for a program the Start menu doesn't have."""
+        area.pack_configure(fill="both", expand=True)
         row = ctk.CTkFrame(area, fg_color="transparent")
-        row.pack(fill="x", pady=(6, 0))
-        path = ctk.CTkEntry(row, height=32, corner_radius=4, fg_color=FIELD, border_color=LINE,
-                            text_color=TEXT, font=(MONO, 10), placeholder_text=r"C:\…\app.exe")
-        if key:
-            path.insert(0, key["path"])
-        path.pack(side="left", fill="x", expand=True)
+        row.pack(fill="x")
+        search = ctk.CTkEntry(row, height=32, corner_radius=4, fg_color=FIELD, border_color=LINE,
+                              text_color=TEXT, font=(UI, 12), placeholder_text="Search apps and games")
+        search.pack(side="left", fill="x", expand=True)
+        cv = tk.Canvas(area, bg=PANEL_BG, highlightthickness=0, bd=0, height=120, yscrollincrement=16)
+        cv.pack(fill="both", expand=True, pady=(10, 0))
 
         def use(p: str, label: str = ""):
             p = p.strip()
@@ -555,9 +591,8 @@ class AppWindow(ctk.CTk):
             new = {**(key or {}), "kind": "app", "path": p}
             if not key or key.get("path") != p:
                 new["label"] = label
+            self._picker_keep = (slot, cv.yview()[0])
             self._apply(slot, new)
-
-        path.bind("<Return>", lambda e: use(path.get()))
 
         def browse():
             p = filedialog.askopenfilename(parent=self, title="Choose a program",
@@ -569,31 +604,202 @@ class AppWindow(ctk.CTk):
                       hover_color=LINE, text_color=TEXT, font=(UI, 11), command=browse
                       ).pack(side="left", padx=(6, 0))
 
-        # The quickest way: pick one of the programs open right now.
-        _caps(area, "Open now").pack(fill="x", pady=(14, 0))
-        box = ctk.CTkFrame(area, fg_color="transparent")
-        box.pack(fill="x", pady=(6, 0))
         from .keys import top_windows
-        seen, n = set(), 0
-        mine = os.path.normcase(os.path.abspath(sys.executable))
-        try:
-            running = top_windows()
+        def pid_of(hwnd) -> int:
+            pid = ctypes.c_ulong()
+            ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            return pid.value
+        try:    # Dacx's own windows aren't an app to pick (run from source, Python looked like IDLE)
+            windows = [(h, p) for h, p in top_windows() if pid_of(h) != os.getpid()]
         except Exception:
-            running = []
-        for _, p in running:
-            name = os.path.splitext(os.path.basename(p))[0]
-            low = os.path.normcase(p)
-            if low in seen or low == mine or name.lower() in ("applicationframehost", "pythonw", "python"):
+            windows = []
+        self._picker = {"cv": cv, "slot": slot, "key": key, "use": use, "query": "",
+                        "windows": windows, "shown": [], "rects": []}
+
+        def typed(_e=None):
+            self._picker["query"] = search.get().strip()
+            cv.yview_moveto(0)
+            self._draw_picker()
+
+        def enter(_e=None):
+            text = search.get().strip()
+            if "\\" in text or "/" in text or text.lower().endswith(".exe"):
+                use(text)                                   # a path, as before
+            elif self._picker["shown"]:
+                a = self._picker["shown"][0]
+                use(a.path, a.name)
+
+        def tile_of(_e=None) -> Optional[int]:
+            for t in cv.gettags("current"):
+                if t.startswith("t") and t[1:].isdigit():
+                    return int(t[1:])
+            return None
+
+        def hover(on: bool):
+            i = tile_of()
+            if i is not None and i < len(self._picker["rects"]):
+                cv.itemconfigure(self._picker["rects"][i], fill=FIELD if on else PANEL_BG)
+            cv.configure(cursor="hand2" if on else "")
+
+        def click(_e=None):
+            i = tile_of()
+            if i is not None and i < len(self._picker["shown"]):
+                a = self._picker["shown"][i]
+                use(a.path, a.name)
+
+        search.bind("<KeyRelease>", typed)
+        search.bind("<Return>", enter)
+        cv.tag_bind("tile", "<Enter>", lambda e: hover(True))
+        cv.tag_bind("tile", "<Leave>", lambda e: hover(False))
+        cv.tag_bind("tile", "<Button-1>", click)
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(-(e.delta // 40), "units"))
+        cv.bind("<Configure>", lambda e: self._draw_picker())
+
+        keep = self._picker_keep
+        self._picker_keep = None
+        if keep and keep[0] == slot:
+            self.after(30, lambda: cv.winfo_exists() and cv.yview_moveto(keep[1]))
+        self._load_apps()
+
+    def _load_apps(self):
+        if self._apps_loading or (self._apps is not None and time.time() - self._apps_when < 120):
+            return
+        self._apps_loading = True
+
+        def work():
+            try:
+                listed = apps.sort_out(apps.start_menu())
+            except Exception:
+                listed = self._apps or []
+
+            def done():
+                self._apps, self._apps_when, self._apps_loading = listed, time.time(), False
+                self._draw_picker()
+            self._on_tk(done)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_tk(self, fn):
+        try:
+            self.after(0, fn)
+        except RuntimeError:          # the window has gone (Dacx quitting)
+            pass
+
+    def _want_icons(self, items):
+        with self._icon_lock:
+            for a in items:
+                if a.path not in self._app_icons and a.path not in self._icon_queue:
+                    self._icon_queue.append(a.path)
+            if self._icon_busy or not self._icon_queue:
+                return
+            self._icon_busy = True
+        threading.Thread(target=self._icon_worker, daemon=True).start()
+
+    def _icon_worker(self):
+        done = 0
+        while True:
+            with self._icon_lock:
+                if not self._icon_queue:
+                    self._icon_busy = False
+                    break
+                path = self._icon_queue.pop(0)
+            try:
+                png = apps.icon_of(path, 48)
+                img = (Image.open(io.BytesIO(png)).convert("RGBA").resize((32, 32), Image.LANCZOS)
+                       if png else None)
+            except Exception:
+                img = None
+            self._app_icons[path] = img
+            done += 1
+            if done % 8 == 0:
+                self._on_tk(self._draw_picker)
+        self._on_tk(self._draw_picker)
+
+    def _tile_photo(self, path: str):
+        if path not in self._app_photos and self._app_icons.get(path) is not None:
+            self._app_photos[path] = ImageTk.PhotoImage(self._app_icons[path])
+        return self._app_photos.get(path)
+
+    @staticmethod
+    def _two_lines(text: str, width: int, font) -> str:
+        lines, line = [], ""
+        for word in text.split():
+            trial = f"{line} {word}".strip()
+            if font.measure(trial) <= width:
+                line = trial
                 continue
-            seen.add(low)
-            ctk.CTkButton(box, text=name, height=28, corner_radius=14, fg_color=FIELD,
-                          hover_color=LINE, text_color=TEXT, font=(MONO, 10),
-                          command=lambda p=p, name=name: use(p, name)
-                          ).grid(row=n // 3, column=n % 3, sticky="ew", padx=(0, 6), pady=(0, 6))
-            n += 1
-            if n == 9:
-                break
-        box.columnconfigure((0, 1, 2), weight=1)
+            if line:
+                lines.append(line)
+            line = word
+        lines.append(line)
+        if len(lines) > 2:
+            lines = lines[:2]
+            lines[1] += "…"
+        out = []
+        for ln in lines:
+            while font.measure(ln) > width and len(ln) > 2:
+                ln = ln[:-2] + "…"
+            out.append(ln)
+        return "\n".join(out)
+
+    def _draw_picker(self):
+        p = self._picker
+        if not p or not p["cv"].winfo_exists():
+            return
+        cv = p["cv"]
+        cv.delete("all")
+        if not hasattr(self, "_tile_font"):
+            self._tile_font = tkfont.Font(family=UI, size=8)
+        w = max(cv.winfo_width(), 200)
+        cols, th = 4, 74
+        tw = w / cols
+        q = p["query"].casefold()
+        listed = self._apps or []
+        mine = sys.executable
+        sections = [("Open now", apps.open_now(p["windows"], listed, mine)),
+                    ("Games", [a for a in listed if a.game]),
+                    ("Apps", [a for a in listed if not a.game])]
+        current = os.path.normcase(p["key"]["path"]) if p["key"] else None
+        shown, rects, y = [], [], 0
+        for title, items in sections:
+            items = [a for a in items if q in a.name.casefold()]
+            if not items:
+                continue
+            cv.create_text(1, y + 7, text=f"{title.upper()}  {len(items)}", anchor="w",
+                           font=(MONO, 9, "bold"), fill=MUTED)
+            y += 20
+            for i, a in enumerate(items):
+                n = len(shown)
+                shown.append(a)
+                tags = (f"t{n}", "tile")
+                x0, y0 = (i % cols) * tw, y + (i // cols) * th
+                cx = x0 + tw / 2
+                rects.append(cv.create_rectangle(x0 + 2, y0 + 1, x0 + tw - 2, y0 + th - 3,
+                                                 fill=PANEL_BG, outline="", tags=tags))
+                img = self._tile_photo(a.path)
+                if img:
+                    cv.create_image(cx, y0 + 22, image=img, tags=tags)
+                else:
+                    cv.create_rectangle(cx - 15, y0 + 7, cx + 15, y0 + 37, fill=LINE, outline="", tags=tags)
+                    cv.create_text(cx, y0 + 22, text=a.name[:1].upper(), font=(MONO, 12, "bold"),
+                                   fill=MUTED, tags=tags)
+                on = current is not None and os.path.normcase(a.path) == current
+                cv.create_text(cx, y0 + 44, text=self._two_lines(a.name, int(tw) - 8, self._tile_font),
+                               anchor="n", justify="center", font=self._tile_font,
+                               fill=TEXT if on else MUTED, tags=tags)
+                if on:      # the canvas look's selection box, as on the deck
+                    bx0, by0, bx1, by1 = x0 + 3, y0 + 2, x0 + tw - 3, y0 + th - 4
+                    cv.create_rectangle(bx0, by0, bx1, by1, outline=ACCENT, width=1, tags=tags)
+                    for hx, hy in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)):
+                        cv.create_rectangle(hx - 2, hy - 2, hx + 2, hy + 2, fill=ACCENT, outline="", tags=tags)
+            y += -(-len(items) // cols) * th + 10
+        if self._apps is None:
+            cv.create_text(1, y + 8, text="Reading the Start menu…", anchor="w", font=(MONO, 9), fill=MUTED)
+            y += 24
+        elif not shown:
+            cv.create_text(w / 2, 24, text="Nothing by that name", font=(MONO, 9), fill=MUTED)
+        cv.configure(scrollregion=(0, 0, w, max(y, cv.winfo_height())))
+        p["shown"], p["rects"] = shown, rects
+        self._want_icons(shown)
 
     # ── Shortcut recording ────────────────────────────────────────────────────
 
