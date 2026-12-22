@@ -43,8 +43,10 @@ class FakeLink extends DeckLink {
 
   bool micMuted = false;
 
+  LinkState linkState = LinkState.online;
+
   @override
-  LinkState get state => LinkState.online;
+  LinkState get state => linkState;
 
   @override
   Future<Map<String, dynamic>> send(String type, [Map<String, dynamic> args = const {}]) async {
@@ -59,45 +61,45 @@ class FakeLink extends DeckLink {
       ('deck', 'icon') => {'png': null},
       ('brightness', 'get') => {'brightness': 70},
       ('media', 'state') => {
-          'volume': 56,
-          'muted': false,
-          'session': {'app': 'Spotify.exe', 'title': 'Midnight City', 'artist': 'M83', 'playing': true},
-        },
+        'volume': 56,
+        'muted': false,
+        'session': {'app': 'Spotify.exe', 'title': 'Midnight City', 'artist': 'M83', 'playing': true},
+      },
       ('spotify', 'status') => {
-          'authorized': authorized,
-          'spotify': playing
-              ? {
-                  'connected': true,
-                  'playing': true,
-                  'trackId': 't1',
-                  'track': 'A Really Quite Long Song Title That Has To Wrap Or Clip Somewhere',
-                  'artist': 'Some Artist, Another Artist',
-                  'album': 'Album',
-                  'albumArt': null,
-                  'progress': 23000,
-                  'duration': 71000,
-                  'shuffle': true,
-                  'repeat': 'context',
-                  'volume': 64,
-                  'supportsVolume': true,
-                  'deviceId': 'd1',
-                  'deviceName': 'DEXTER',
-                  'deviceType': 'Computer',
-                }
-              : {'connected': true, 'playing': false},
-        },
+        'authorized': authorized,
+        'spotify': playing
+            ? {
+                'connected': true,
+                'playing': true,
+                'trackId': 't1',
+                'track': 'A Really Quite Long Song Title That Has To Wrap Or Clip Somewhere',
+                'artist': 'Some Artist, Another Artist',
+                'album': 'Album',
+                'albumArt': null,
+                'progress': 23000,
+                'duration': 71000,
+                'shuffle': true,
+                'repeat': 'context',
+                'volume': 64,
+                'supportsVolume': true,
+                'deviceId': 'd1',
+                'deviceName': 'DEXTER',
+                'deviceType': 'Computer',
+              }
+            : {'connected': true, 'playing': false},
+      },
       ('spotify', 'queue') => {
-          'current': {'name': 'Now', 'artist': 'A', 'image': null},
-          'queue': [
-            for (var i = 0; i < 12; i++) {'name': 'Queued song $i', 'artist': 'Artist $i', 'image': null},
-          ],
-        },
+        'current': {'name': 'Now', 'artist': 'A', 'image': null},
+        'queue': [
+          for (var i = 0; i < 12; i++) {'name': 'Queued song $i', 'artist': 'Artist $i', 'image': null},
+        ],
+      },
       ('spotify', 'devices') => {
-          'devices': [
-            {'id': 'd1', 'name': 'DEXTER', 'type': 'Computer', 'active': true},
-            {'id': 'd2', 'name': 'Pixel 8', 'type': 'Smartphone', 'active': false},
-          ],
-        },
+        'devices': [
+          {'id': 'd1', 'name': 'DEXTER', 'type': 'Computer', 'active': true},
+          {'id': 'd2', 'name': 'Pixel 8', 'type': 'Smartphone', 'active': false},
+        ],
+      },
       _ => <String, dynamic>{},
     };
   }
@@ -116,10 +118,12 @@ Future<void> _show(WidgetTester tester, Size size, DeckLink link, Widget page) a
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(LinkScope(
-    link: link,
-    child: MaterialApp(theme: buildTheme(), home: page),
-  ));
+  await tester.pumpWidget(
+    LinkScope(
+      link: link,
+      child: MaterialApp(theme: buildTheme(), home: page),
+    ),
+  );
   await tester.pump(const Duration(milliseconds: 50));
   await tester.pump(const Duration(milliseconds: 1200));
 }
@@ -139,20 +143,42 @@ void main() {
         final keys = find.byType(DeckKey);
         final n = keys.evaluate().length;
         expect(n, greaterThanOrEqualTo(12));
-        var right = 0.0, bottom = 0.0;
+        var left = double.infinity, right = 0.0, bottom = 0.0;
         for (var i = 0; i < n; i++) {
           final r = tester.getRect(keys.at(i));
           expect(r.width / r.height, inInclusiveRange(0.7, 1.45), reason: 'key $i is $r');
-          expect(r.left, greaterThanOrEqualTo(SideRail.width - 0.5));
+          left = r.left < left ? r.left : left;
           right = r.right > right ? r.right : right;
           bottom = r.bottom > bottom ? r.bottom : bottom;
         }
-        // Edge to edge: only the 12 dp margin is left past the last key.
+        // Edge to edge, no rail (Mosam, 22 Dec): only the 12 dp margin each side.
+        expect(find.byType(SideRail), findsNothing);
+        expect(left, closeTo(12, 1));
         expect(right, closeTo(size.width - 12, 1));
         expect(bottom, closeTo(size.height - 12, 1));
         expect(find.text('MEDIA'), findsOneWidget);
         expect(find.text('SPOTIFY'), findsOneWidget);
-        expect(find.text('DEXTER'), findsOneWidget);
+        await _close(tester);
+      });
+
+      testWidgets('deck: out of reach says so, and the PC sheet is a hold away', (tester) async {
+        final link = FakeLink()..linkState = LinkState.reconnecting;
+        await _show(tester, size, link, const DeckScreen());
+        await tester.pump(const Duration(seconds: 3));
+        expect(find.text('RECONNECTING TO DEXTER'), findsOneWidget);
+        await tester.tap(find.text('RECONNECTING TO DEXTER'));
+        await tester.pumpAndSettle();
+        expect(find.text('Unpair this PC'), findsOneWidget);
+        await _close(tester);
+      });
+
+      testWidgets('deck: holding an empty slot opens the PC sheet', (tester) async {
+        await _show(tester, size, FakeLink(), const DeckScreen());
+        expect(find.textContaining('RECONNECTING'), findsNothing);
+        final empty = find.byWidgetPredicate((w) => w is DeckKey && w.child == null && w.onTap == null);
+        await tester.longPress(empty.last);
+        await tester.pumpAndSettle();
+        expect(find.text('PAIRED PC'), findsOneWidget);
         await _close(tester);
       });
 
@@ -201,7 +227,10 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
         await tester.tapAt(tester.getCenter(knob));
         await tester.pump(const Duration(milliseconds: 100));
-        final sets = [for (final m in link.sent) if (m['type'] == 'brightness' && m['action'] == 'set') m['value']];
+        final sets = [
+          for (final m in link.sent)
+            if (m['type'] == 'brightness' && m['action'] == 'set') m['value'],
+        ];
         expect(sets, [10, 70]);
         await _close(tester);
       });

@@ -43,8 +43,7 @@ class DeckScreen extends StatefulWidget {
 class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateMixin {
   late final DeckLink _link = LinkScope.read(context);
   late final DeckStore _store = DeckStore(_link);
-  late final _boot = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
-    ..forward();
+  late final _boot = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..forward();
   // Keys show live state: the deck itself, Media's light, Spotify's art.
   late final _poll = Poller(const Duration(seconds: 4), _fetch);
   late final _bright = LatestSender<int>((v) => _link.send('brightness', {'action': 'set', 'value': v}));
@@ -60,6 +59,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   Timer? _unselect;
   String? _note;
   Timer? _unnote;
+
+  /// Out of reach for longer than a blink: the note that says so is up.
+  bool _lost = false;
+  Timer? _losing;
 
   static const _gap = 10.0;
 
@@ -79,6 +82,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     _poll.stop();
     _unselect?.cancel();
     _unnote?.cancel();
+    _losing?.cancel();
     _boot.dispose();
     super.dispose();
   }
@@ -103,18 +107,20 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
 
   Future<void> _go(Widget page) async {
     _poll.stop();
-    await Navigator.of(context).push(PageRouteBuilder(
-      transitionDuration: const Duration(milliseconds: 340),
-      reverseTransitionDuration: const Duration(milliseconds: 240),
-      pageBuilder: (_, _, _) => page,
-      transitionsBuilder: (_, a, _, child) {
-        final c = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
-        return FadeTransition(
-          opacity: c,
-          child: ScaleTransition(scale: Tween(begin: 0.97, end: 1.0).animate(c), child: child),
-        );
-      },
-    ));
+    await Navigator.of(context).push(
+      PageRouteBuilder(
+        transitionDuration: const Duration(milliseconds: 340),
+        reverseTransitionDuration: const Duration(milliseconds: 240),
+        pageBuilder: (_, _, _) => page,
+        transitionsBuilder: (_, a, _, child) {
+          final c = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
+          return FadeTransition(
+            opacity: c,
+            child: ScaleTransition(scale: Tween(begin: 0.97, end: 1.0).animate(c), child: child),
+          );
+        },
+      ),
+    );
     if (mounted) _poll.start();
   }
 
@@ -170,41 +176,64 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     _bright.push(to);
   }
 
+  /// The PC's status has no rail on this page (Mosam, 22 Dec: the deck runs
+  /// edge to edge). While the PC is out of reach for more than two seconds, a
+  /// note says so; tapping it, or holding an empty slot, opens the PC sheet.
+  void _watchLink(bool online) {
+    if (online) {
+      _losing?.cancel();
+      _losing = null;
+      _lost = false;
+    } else if (!_lost && _losing == null) {
+      _losing = Timer(const Duration(seconds: 2), () {
+        if (mounted) setState(() => _lost = true);
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    final online = LinkScope.of(context).online;
+    final link = LinkScope.of(context);
+    final online = link.online;
+    _watchLink(online);
     return Scaffold(
       backgroundColor: Note.canvas,
-      body: SafeArea(
-        child: Row(children: [
-          const SideRail(),
-          Expanded(
-            child: GridCanvas(
-              child: Stack(children: [
-                Positioned.fill(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(0, 12, 12, 12),
-                    child: AnimatedOpacity(
-                      // Keys dim while the PC is out of reach.
-                      opacity: online ? 1 : 0.4,
-                      duration: const Duration(milliseconds: 300),
-                      child: LayoutBuilder(builder: (context, box) => _gridOf(box.biggest)),
-                    ),
+      body: GridCanvas(
+        child: SafeArea(
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: AnimatedOpacity(
+                    // Keys dim while the PC is out of reach.
+                    opacity: online ? 1 : 0.4,
+                    duration: const Duration(milliseconds: 300),
+                    child: LayoutBuilder(builder: (context, box) => _gridOf(box.biggest)),
                   ),
                 ),
-                if (_note != null)
-                  Positioned(
-                    left: 8,
-                    bottom: 22,
-                    child: GestureDetector(
-                      onTap: () => setState(() => _note = null),
-                      child: StickyNote(text: _note!),
-                    ),
+              ),
+              if (_lost && !online)
+                Positioned(
+                  left: 20,
+                  bottom: _note == null ? 24 : 78,
+                  child: GestureDetector(
+                    onTap: () => showPcSheet(context, link),
+                    child: StickyNote(text: 'RECONNECTING TO ${(link.pcName ?? 'your PC').toUpperCase()}', tilt: 1.5),
                   ),
-              ]),
-            ),
+                ),
+              if (_note != null)
+                Positioned(
+                  left: 20,
+                  bottom: 24,
+                  child: GestureDetector(
+                    onTap: () => setState(() => _note = null),
+                    child: StickyNote(text: _note!),
+                  ),
+                ),
+            ],
           ),
-        ]),
+        ),
       ),
     );
   }
@@ -212,23 +241,34 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   Widget _gridOf(Size size) {
     final grid = _grid = deckGrid(size, gap: _gap);
     final slots = _store.deck.slots;
-    return Column(children: [
-      for (var r = 0; r < grid.rows; r++) ...[
-        if (r > 0) const SizedBox(height: _gap),
-        Expanded(
-          child: Row(children: [
-            for (var c = 0; c < grid.cols; c++) ...[
-              if (c > 0) const SizedBox(width: _gap),
-              Expanded(child: _bootIn(r * grid.cols + c, _slot(r * grid.cols + c < slots.length ? slots[r * grid.cols + c] : null))),
-            ],
-          ]),
-        ),
+    return Column(
+      children: [
+        for (var r = 0; r < grid.rows; r++) ...[
+          if (r > 0) const SizedBox(height: _gap),
+          Expanded(
+            child: Row(
+              children: [
+                for (var c = 0; c < grid.cols; c++) ...[
+                  if (c > 0) const SizedBox(width: _gap),
+                  Expanded(
+                    child: _bootIn(
+                      r * grid.cols + c,
+                      _slot(r * grid.cols + c < slots.length ? slots[r * grid.cols + c] : null),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
       ],
-    ]);
+    );
   }
 
   Widget _slot(KeySpec? k) {
-    if (k == null) return const DeckKey();
+    if (k == null) {
+      return GestureDetector(onLongPress: () => showPcSheet(context, _link), child: const DeckKey());
+    }
     return SelectionBox(on: _selected == k.id, child: _key(k));
   }
 
@@ -244,7 +284,11 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
           face: face ?? const BoxDecoration(color: Deck.brand),
           led: _mediaPlaying ? Deck.ok : null,
           onTap: () => _press(k),
-          child: NoteFace(icon: _MediaGlyph(face == null ? Note.ink : ink), label: k.label, color: face == null ? Note.ink : ink),
+          child: NoteFace(
+            icon: _MediaGlyph(face == null ? Note.ink : ink),
+            label: k.label,
+            color: face == null ? Note.ink : ink,
+          ),
         );
       case 'brightness':
         return DeckKey(
@@ -283,7 +327,11 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
           face: face,
           led: muted ? Deck.warn : null,
           onTap: () => _press(k),
-          child: NoteFace(label: k.label, color: ink, icon: _Glyph(_pcIcon(k.action, muted), color: ink)),
+          child: NoteFace(
+            label: k.label,
+            color: ink,
+            icon: _Glyph(_pcIcon(k.action, muted), color: ink),
+          ),
         );
       case 'app':
         final png = k.icon == null ? null : _store.icons[k.icon];
@@ -297,31 +345,45 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
             icon: Opacity(
               opacity: k.missing ? 0.35 : 1,
               child: png != null
-                  ? LayoutBuilder(builder: (context, box) {
-                      final s = box.biggest.shortestSide * 0.5;
-                      return Image.memory(png, width: s, height: s, filterQuality: FilterQuality.medium, gaplessPlayback: true);
-                    })
+                  ? LayoutBuilder(
+                      builder: (context, box) {
+                        final s = box.biggest.shortestSide * 0.5;
+                        return Image.memory(
+                          png,
+                          width: s,
+                          height: s,
+                          filterQuality: FilterQuality.medium,
+                          gaplessPlayback: true,
+                        );
+                      },
+                    )
                   : _Letter(k.label, color: ink),
             ),
           ),
         );
     }
     // A kind this phone doesn't know yet (a newer PC): shown, does nothing.
-    return DeckKey(face: face, child: NoteFace(label: k.label, color: ink, icon: const SizedBox()));
+    return DeckKey(
+      face: face,
+      child: NoteFace(label: k.label, color: ink, icon: const SizedBox()),
+    );
   }
 
   static IconData _pcIcon(String? action, bool muted) => switch (action) {
-        'mute_mic' => muted ? Icons.mic_off_rounded : Icons.mic_none_rounded,
-        'screenshot' => Icons.screenshot_monitor_rounded,
-        'lock' => Icons.lock_outline_rounded,
-        'screen_off' => Icons.desktop_access_disabled_outlined,
-        _ => Icons.circle_outlined,
-      };
+    'mute_mic' => muted ? Icons.mic_off_rounded : Icons.mic_none_rounded,
+    'screenshot' => Icons.screenshot_monitor_rounded,
+    'lock' => Icons.lock_outline_rounded,
+    'screen_off' => Icons.desktop_access_disabled_outlined,
+    _ => Icons.circle_outlined,
+  };
 
   /// Keys light up one after another when the deck first appears.
   Widget _bootIn(int i, Widget child) {
     final start = (i * 0.03).clamp(0.0, 0.55);
-    final a = CurvedAnimation(parent: _boot, curve: Interval(start, start + 0.45, curve: Curves.easeOutCubic));
+    final a = CurvedAnimation(
+      parent: _boot,
+      curve: Interval(start, start + 0.45, curve: Curves.easeOutCubic),
+    );
     return AnimatedBuilder(
       animation: a,
       builder: (context, c) => Opacity(
@@ -343,30 +405,34 @@ class NoteFace extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(builder: (context, box) {
-      final s = box.biggest.shortestSide;
-      final labelSize = (s * 0.1).clamp(8.5, 11.5);
-      return Stack(children: [
-        Positioned.fill(
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(6, 6, 6, labelSize * 2.4),
-            child: Center(child: icon),
-          ),
-        ),
-        Positioned(
-          left: 6,
-          right: 6,
-          bottom: (s * 0.09).clamp(7.0, 14.0),
-          child: Text(
-            label.toUpperCase(),
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: mono(color: color.withValues(alpha: 0.85), size: labelSize, weight: FontWeight.w700),
-          ),
-        ),
-      ]);
-    });
+    return LayoutBuilder(
+      builder: (context, box) {
+        final s = box.biggest.shortestSide;
+        final labelSize = (s * 0.1).clamp(8.5, 11.5);
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(6, 6, 6, labelSize * 2.4),
+                child: Center(child: icon),
+              ),
+            ),
+            Positioned(
+              left: 6,
+              right: 6,
+              bottom: (s * 0.09).clamp(7.0, 14.0),
+              child: Text(
+                label.toUpperCase(),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: mono(color: color.withValues(alpha: 0.85), size: labelSize, weight: FontWeight.w700),
+              ),
+            ),
+          ],
+        );
+      },
+    );
   }
 }
 
@@ -377,8 +443,8 @@ class _Glyph extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-        builder: (context, box) => Icon(icon, color: color, size: box.biggest.shortestSide * 0.62),
-      );
+    builder: (context, box) => Icon(icon, color: color, size: box.biggest.shortestSide * 0.62),
+  );
 }
 
 /// An app with no icon to show yet: its first letter, big and condensed.
@@ -389,11 +455,11 @@ class _Letter extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-        builder: (context, box) => Text(
-          label.isEmpty ? '?' : label.characters.first.toUpperCase(),
-          style: TextStyle(fontFamily: 'Anton', color: color, fontSize: box.biggest.shortestSide * 0.62, height: 1),
-        ),
-      );
+    builder: (context, box) => Text(
+      label.isEmpty ? '?' : label.characters.first.toUpperCase(),
+      style: TextStyle(fontFamily: 'Anton', color: color, fontSize: box.biggest.shortestSide * 0.62, height: 1),
+    ),
+  );
 }
 
 /// A key combination in mono, one key per line when it is long.
@@ -403,18 +469,20 @@ class _Combo extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
-        final parts = combo.split('+');
-        final s = box.biggest.shortestSide;
-        return FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Text(
-            parts.length > 2 ? parts.join('+\n') : combo,
-            textAlign: TextAlign.center,
-            style: mono(color: color, size: (s * 0.2).clamp(11.0, 18.0), weight: FontWeight.w700),
-          ),
-        );
-      });
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final parts = combo.split('+');
+      final s = box.biggest.shortestSide;
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          parts.length > 2 ? parts.join('+\n') : combo,
+          textAlign: TextAlign.center,
+          style: mono(color: color, size: (s * 0.2).clamp(11.0, 18.0), weight: FontWeight.w700),
+        ),
+      );
+    },
+  );
 }
 
 /// ▶❚❚ drawn to sit on a key.
@@ -424,11 +492,11 @@ class _MediaGlyph extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-        builder: (context, box) {
-          final s = box.biggest.shortestSide * 0.62;
-          return CustomPaint(size: Size(s, s * 0.6), painter: _MediaGlyphPainter(color));
-        },
-      );
+    builder: (context, box) {
+      final s = box.biggest.shortestSide * 0.62;
+      return CustomPaint(size: Size(s, s * 0.6), painter: _MediaGlyphPainter(color));
+    },
+  );
 }
 
 class _MediaGlyphPainter extends CustomPainter {
@@ -468,42 +536,47 @@ class _SpotifyKey extends StatelessWidget {
       face: _green,
       led: status?.playing == true ? Deck.ok : null,
       onTap: onTap,
-      child: LayoutBuilder(builder: (context, box) {
-        final s = box.biggest.shortestSide;
-        if (art == null) {
-          return KeyFace(
-            icon: SpotifyGlyph(size: s * 0.36, color: Colors.black, ink: Sp.green),
-            label: 'SPOTIFY',
-          );
-        }
-        return Stack(fit: StackFit.expand, children: [
-          Image.network(art, fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => const SizedBox()),
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment(0, 0.1),
-                end: Alignment.bottomCenter,
-                colors: [Color(0x00000000), Color(0xD9000000)],
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final s = box.biggest.shortestSide;
+          if (art == null) {
+            return KeyFace(
+              icon: SpotifyGlyph(size: s * 0.36, color: Colors.black, ink: Sp.green),
+              label: 'SPOTIFY',
+            );
+          }
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Image.network(art, fit: BoxFit.cover, gaplessPlayback: true, errorBuilder: (_, _, _) => const SizedBox()),
+              const DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment(0, 0.1),
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0x00000000), Color(0xD9000000)],
+                  ),
+                ),
               ),
-            ),
-          ),
-          Positioned(
-            top: (s * 0.09).clamp(6.0, 12.0),
-            left: (s * 0.09).clamp(6.0, 12.0),
-            child: SpotifyGlyph(size: (s * 0.18).clamp(14.0, 26.0)),
-          ),
-          Positioned(
-            left: 4,
-            right: 4,
-            bottom: (s * 0.1).clamp(8.0, 16.0),
-            child: Text(
-              'SPOTIFY',
-              textAlign: TextAlign.center,
-              style: capsLabel(color: Colors.white, size: (s * 0.11).clamp(9.0, 12.0)),
-            ),
-          ),
-        ]);
-      }),
+              Positioned(
+                top: (s * 0.09).clamp(6.0, 12.0),
+                left: (s * 0.09).clamp(6.0, 12.0),
+                child: SpotifyGlyph(size: (s * 0.18).clamp(14.0, 26.0)),
+              ),
+              Positioned(
+                left: 4,
+                right: 4,
+                bottom: (s * 0.1).clamp(8.0, 16.0),
+                child: Text(
+                  'SPOTIFY',
+                  textAlign: TextAlign.center,
+                  style: capsLabel(color: Colors.white, size: (s * 0.11).clamp(9.0, 12.0)),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 }

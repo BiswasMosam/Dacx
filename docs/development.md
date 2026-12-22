@@ -15,7 +15,7 @@ Both devices must be on the same WiFi. The desktop app shows a **6-digit pairing
 
 ## Staying connected
 
-- Pairing is saved. The app reconnects on launch, when it returns to the foreground, and quietly in the background if the WiFi blinks. While it does, the rail's status light turns amber and the keys dim.
+- Pairing is saved. The app reconnects on launch, when it returns to the foreground, and quietly in the background if the WiFi blinks. While it does, the keys dim, and after two seconds a note on the deck says so (the Media and Spotify pages show it in their rail's status light).
 - A key tapped during a brief reconnect waits a few seconds for the link rather than failing.
 - A 10 second heartbeat notices a dead connection before your next tap does.
 - The screen stays awake and the system bars are hidden while Dacx is open, so it can sit on a stand next to the PC.
@@ -52,7 +52,7 @@ mobile/lib/
 │   ├── pair_screen.dart    # Code entry
 │   └── scan_screen.dart    # QR scanner
 └── widgets/
-    ├── side_rail.dart      # Left rail: logo or back, page name, PC status
+    ├── side_rail.dart      # Left rail on Media, Spotify and pairing: back or logo, page name, PC status; the PC sheet
     ├── deck_key.dart       # A key: tile or art face, status light, press
     ├── canvas.dart         # The canvas grid, the selection box, the sticky note
     └── volume_knob.dart    # Rotary knob with LED ring (volume, and the brightness key)

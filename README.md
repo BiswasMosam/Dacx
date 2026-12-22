@@ -23,7 +23,7 @@
   <img src="docs/screens/deck_landscape.jpg" width="100%" alt="The deck on a phone held sideways: 18 keys in a 6 by 3 grid, edge to edge. The Media key is violet with its light on, and the Spotify key shows the current album art.">
 </p>
 
-The whole screen is keys. Only the logo, the page name and your PC's status sit apart, in one slim rail on the left. Turn the phone and the grid rearranges itself.
+The whole screen is keys, edge to edge. Turn the phone and the grid rearranges itself. If the PC drops out of reach, the keys dim and a note says so; hold an empty key to see or unpair your PC.
 
 Keys show what is happening on the PC: Media lights up while something plays, and Spotify wears the current album art.
 
