@@ -20,7 +20,7 @@
 ## The deck
 
 <p align="center">
-  <img src="docs/screens/deck_landscape.jpg" width="100%" alt="The deck on a phone held sideways: 18 keys in a 6 by 3 grid, edge to edge. The Media key is violet with its light on, and the Spotify key shows the current album art.">
+  <img src="docs/screens/deck_landscape.jpg" width="100%" alt="The deck on a phone held sideways: 21 slots in a 7 by 3 grid, edge to edge. The Media key is orange with its light on, Spotify is green, and four recorded shortcuts are yellow, pink, blue and green notes.">
 </p>
 
 The whole screen is keys, edge to edge. Turn the phone and the grid rearranges itself. If the PC drops out of reach, the keys dim and a note says so; hold an empty key to see or unpair your PC.
@@ -28,6 +28,10 @@ The whole screen is keys, edge to edge. Turn the phone and the grid rearranges i
 Keys show what is happening on the PC: Media lights up while something plays, and Spotify wears the current album art.
 
 You fill the deck on the PC. Click a slot in the Dacx window and choose what it does: open an app (or bring it to the front if it is open already, with its own icon on the key), mute the mic, take a screenshot, lock the PC, turn the screen off, press any key combination you record, or turn the brightness. Drag a key to move it. The phone changes the moment you do.
+
+<p align="center">
+  <img src="docs/screens/pc_window.jpg" width="100%" alt="The Dacx window on the PC: the same deck laid out 7 by 3, the Copy key picked in an orange selection box, and a side panel to set what it does, its keys, label and colour.">
+</p>
 
 ## The knob
 
@@ -61,9 +65,16 @@ Scrub the timeline, see the queue, set shuffle and repeat, or move the music to 
 
 ## Run it
 
-You need a Windows PC with Python, an Android phone, and [Flutter](https://flutter.dev) to build the app. Both devices go on the same network.
+Both devices go on the same network. Download the two files from the [latest release](https://github.com/BiswasMosam/Dacx/releases/latest):
 
-**On the PC**
+1. **Dacx.exe** for Windows. Nothing to install: run it. Windows has not seen it before, so it says *Windows protected your PC*: press **More info**, then **Run anyway**. When the firewall asks, press **Allow**, or the phone cannot reach the PC.
+2. **Dacx-0.3.0.apk** for Android. Open it on the phone and allow the install.
+
+Open Dacx on the phone and scan the QR code in the Dacx window, or type the address and code under it. If the WiFi blinks, the phone reconnects by itself.
+
+**From source**
+
+You need Python 3.12 on Windows, and [Flutter](https://flutter.dev) for the app.
 
 ```bash
 git clone https://github.com/BiswasMosam/Dacx
@@ -72,14 +83,10 @@ pip install -r requirements.txt
 python main.py
 ```
 
-**For the phone**
-
 ```bash
 cd Dacx/mobile
 flutter build apk --release --split-per-abi
 ```
-
-Install the APK, open Dacx and scan the QR code on your PC. If the WiFi blinks, the phone reconnects by itself.
 
 ## Good to know
 

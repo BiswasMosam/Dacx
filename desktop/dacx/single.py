@@ -21,6 +21,11 @@ _k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
 _k32.WaitForSingleObject.restype = wintypes.DWORD
 
 
+def name_for(port: int) -> str:
+    """One Dacx per port: a test copy on DACX_PORT runs beside the real one."""
+    return NAME if port == 9876 else f"{NAME}.{port}"
+
+
 def claim(show=True, name=NAME):
     """The event's handle if this is the only Dacx. If another is running,
     asks it to show its window (unless show is False, as at sign-in) and

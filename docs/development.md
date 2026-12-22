@@ -31,7 +31,7 @@ flutter build apk --release --split-per-abi
 
 Release builds are signed with the key named in `mobile/android/key.properties`. The key and that file are kept out of git; without them the build falls back to the debug key. Keep the same key for every release so new versions install over the old one.
 
-Run the tests with `flutter test` (GitHub runs them, plus `flutter analyze`, on every push): 103 tests, covering QR and address parsing, the knob's "only the newest value" sender, the deck's grid maths, the deck kept for the next start, every screen at six phone and tablet sizes in both orientations (keys must reach the screen edges and stay near square; a press sends only the key's id and shows a selection; a failed key says why; the brightness key dims and comes back), and the connection layer against a real local WebSocket server (pairing, wrong code, reply matching, reconnect, restore, the key kept across a PC restart, a forgotten phone, a lock, a phone saved by 0.2.0, a PC from before keys, a PC found at a new address, an answer from another PC ignored, an edit on the PC heard at once).
+Run the tests with `flutter test` (GitHub runs them, plus `flutter analyze`, on every push): 116 tests, covering QR and address parsing, the knob's "only the newest value" sender, the deck's grid maths, the deck kept for the next start, every screen at six phone and tablet sizes in both orientations (keys must reach the screen edges and stay near square; a press sends only the key's id and shows a selection; a failed key says why; the brightness key dims and comes back), and the connection layer against a real local WebSocket server (pairing, wrong code, reply matching, reconnect, restore, the key kept across a PC restart, a forgotten phone, a lock, a phone saved by 0.2.0, a PC from before keys, a PC found at a new address, an answer from another PC ignored, an edit on the PC heard at once).
 
 ## The phone app
 
@@ -67,6 +67,7 @@ Python and CustomTkinter, Windows.
 ```
 desktop/
 ├── main.py               # Entry point: builds the parts, wires them, opens the window
+├── dacx.spec             # How PyInstaller packs it into one Dacx.exe
 ├── requirements.txt
 ├── dacx/
 │   ├── app_window.py     # The window: the deck on a canvas, and a panel for a slot or this PC
@@ -76,6 +77,7 @@ desktop/
 │   ├── tray.py           # The tray icon and its menu: Open, Pair a phone, Start with Windows, Quit
 │   ├── autostart.py      # Start with Windows: this user's Run key, started with --tray
 │   ├── single.py         # One Dacx at a time: a second start shows the first one's window
+│   ├── settings.py       # Where settings live, the port, and bringing them over from a Python install
 │   ├── ws_server.py      # asyncio WebSocket server (LAN)
 │   ├── pairing.py        # The code, each phone's key hash, the lock after wrong codes
 │   ├── router.py         # One message from the phone, one call on the PC
@@ -87,6 +89,21 @@ desktop/
 ```
 
 Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing and keys, the lock after wrong codes, a web page refused, finding the PC on the network, Start with Windows and the tray menu, one copy at a time, replies matched to taps, the knob, Pause that never toggles, the deck and every kind of key (an open app brought forward, a minimised one restored, Windows refusing a background app got round, a shortcut held and let go in order), an edit pushed to the phone, Spotify's errors. The speakers, microphone, keys, programs, their windows, the lock, the screen, media session, Spotify, the registry and the tray are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
+
+### Building Dacx.exe
+
+```bash
+cd desktop
+pip install pyinstaller          # 6.19 built 0.3.0
+python -m PyInstaller dacx.spec --noconfirm
+# dist/Dacx.exe, about 29 MB, no console window
+```
+
+The exe is not code signed, so Windows shows *unknown publisher* on first run, and the firewall asks once before phones can reach it. Being one file, it unpacks itself on each start and listens about three seconds later.
+
+Settings live in `%APPDATA%\Dacx`. A copy run from Microsoft Store Python keeps them in that Python's own private folder instead, so on its first start the exe copies them over (phones, deck and Spotify link), once, only if `%APPDATA%\Dacx` does not exist yet.
+
+To run a second copy for testing without touching your real one, set `DACX_HOME` to a spare folder and `DACX_PORT` to a free port (say 9877). That copy also skips the copy-over and does not count as the one Dacx running.
 
 ## Tech stack
 

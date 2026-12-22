@@ -23,7 +23,10 @@ from dacx.pairing import Pairing
 from dacx.router import Router
 
 # ── Config ────────────────────────────────────────────────────────────────────
-USER_DATA = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Dacx")
+from dacx import settings
+
+USER_DATA = settings.user_data()      # %APPDATA%\Dacx, or DACX_HOME
+PORT = settings.port()                # 9876, or DACX_PORT
 
 
 def build(user_data: str, port: int = 9876, host: str = "0.0.0.0"):
@@ -47,10 +50,15 @@ def main():
 
     # Already running (in the tray, say): show that one and leave. At sign-in
     # (--tray) a second copy leaves without showing anything.
-    first = single.claim(show="--tray" not in sys.argv[1:])
+    first = single.claim(show="--tray" not in sys.argv[1:], name=single.name_for(PORT))
     if first is None:
         return
 
+    # Dacx.exe's first start: bring the settings Store Python kept (F7).
+    if not os.environ.get("DACX_HOME"):
+        moved = settings.adopt_store_python(USER_DATA)
+        if moved:
+            print(f"[Dacx] Settings brought over from {moved}")
     os.makedirs(USER_DATA, exist_ok=True)
     ctk.set_appearance_mode("dark")
     ctk.set_default_color_theme("dark-blue")
@@ -62,7 +70,7 @@ def main():
     except Exception:
         pass
 
-    server, actions, spotify, deck, keys = build(USER_DATA)
+    server, actions, spotify, deck, keys = build(USER_DATA, PORT)
     server.start_background()
 
     root = AppWindow(server, actions, spotify, deck, keys, start_hidden="--tray" in sys.argv[1:])
