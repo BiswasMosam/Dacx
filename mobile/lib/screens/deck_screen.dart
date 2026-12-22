@@ -46,6 +46,8 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   late final _boot = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..forward();
   // Keys show live state: the deck itself, Media's light, Spotify's art.
   late final _poll = Poller(const Duration(seconds: 4), _fetch);
+  // Live keys read every two seconds, and only while the deck shows one.
+  late final _livePoll = Poller(const Duration(seconds: 2), _fetchLive);
   late final _bright = LatestSender<int>((v) => _link.send('brightness', {'action': 'set', 'value': v}));
 
   ({int cols, int rows}) _grid = (cols: 6, rows: 3);
@@ -55,6 +57,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   bool _turning = false;
   int? _beforeDim; // the level a quick tap on the brightness key goes back to
   final _micMuted = <String, bool>{};
+  var _live = <String, LiveReading?>{};
+
+  /// The PC is from before live keys (0.3.0) and refused the question.
+  bool _noLive = false;
   String? _selected;
   Timer? _unselect;
   String? _note;
@@ -71,8 +77,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     super.initState();
     _store.load().then((_) {
       if (mounted) setState(() {});
+      unawaited(_livePoll.now()); // the saved deck may have live keys
     });
     _poll.start();
+    _livePoll.start();
     _link.onDeckChanged = _poll.now;
   }
 
@@ -80,6 +88,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   void dispose() {
     if (_link.onDeckChanged == _poll.now) _link.onDeckChanged = null;
     _poll.stop();
+    _livePoll.stop();
     _unselect?.cancel();
     _unnote?.cancel();
     _losing?.cancel();
@@ -90,7 +99,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   Future<void> _fetch() async {
     if (!_link.online) return;
     final changed = await _store.refresh(cols: _grid.cols, rows: _grid.rows);
-    if (changed && mounted) setState(() {});
+    if (changed && mounted) {
+      setState(() {});
+      unawaited(_livePoll.now()); // a new live key reads at once, not in two seconds
+    }
     final slots = _store.deck.slots;
     final m = slots.any((k) => k?.page == 'media') ? await _link.send('media', {'action': 'state'}) : null;
     final s = slots.any((k) => k?.page == 'spotify') ? await _link.send('spotify', {'action': 'status'}) : null;
@@ -105,8 +117,23 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     if (await _store.fetchIcons() && mounted) setState(() {});
   }
 
+  Future<void> _fetchLive() async {
+    if (!_link.online || _noLive || !_store.deck.slots.any((k) => k?.isLive == true)) return;
+    final Map<String, dynamic> r;
+    try {
+      r = await _link.send('deck', {'action': 'live'});
+    } on DeckError catch (e) {
+      // A PC from before live keys says so once; it is not asked again.
+      if (e.message.startsWith('Unknown deck action')) _noLive = true;
+      return;
+    }
+    final next = LiveReading.allFrom(r['live']);
+    if (mounted) setState(() => _live = next);
+  }
+
   Future<void> _go(Widget page) async {
     _poll.stop();
+    _livePoll.stop();
     await Navigator.of(context).push(
       PageRouteBuilder(
         transitionDuration: const Duration(milliseconds: 340),
@@ -121,7 +148,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
         },
       ),
     );
-    if (mounted) _poll.start();
+    if (mounted) {
+      _poll.start();
+      _livePoll.start();
+    }
   }
 
   void _select(String id) {
@@ -151,6 +181,8 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     try {
       final r = await _link.send('press', {'keyId': k.id});
       if (r['micMuted'] is bool && mounted) setState(() => _micMuted[k.id] = r['micMuted'] as bool);
+      if (k.isLive) unawaited(_livePoll.now()); // the sound moved: show where
+
     } on DeckError catch (e) {
       if (mounted) _say(e.message);
     }
@@ -321,6 +353,16 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
             icon: _Combo(k.combo ?? '', color: ink),
           ),
         );
+      case 'live':
+        return DeckKey(
+          face: face,
+          onTap: () => _press(k),
+          child: NoteFace(
+            label: k.label,
+            color: ink,
+            icon: LiveFace(_live[k.id], color: ink, dark: fill == null),
+          ),
+        );
       case 'pc':
         final muted = _micMuted[k.id] == true;
         return DeckKey(
@@ -328,7 +370,8 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
           led: muted ? Deck.warn : null,
           onTap: () => _press(k),
           child: NoteFace(
-            label: k.label,
+            // A Sound output key says where the sound is going now.
+            label: _live[k.id]?.text ?? k.label,
             color: ink,
             icon: _Glyph(_pcIcon(k.action, muted), color: ink),
           ),
@@ -435,6 +478,71 @@ class NoteFace extends StatelessWidget {
       },
     );
   }
+}
+
+/// A live key's face: the reading big, its unit small under it, and a bar
+/// filled to its level. Two dots until the first reading comes.
+class LiveFace extends StatelessWidget {
+  const LiveFace(this.reading, {super.key, required this.color, this.dark = true});
+
+  final LiveReading? reading;
+  final Color color;
+
+  /// A plain dark key: running hot shows in amber there. A note's ink is
+  /// already dark, so on a note the bar stays ink.
+  final bool dark;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final s = box.biggest.shortestSide;
+      final r = reading;
+      if (r == null) {
+        return Text('··', style: mono(color: color.withValues(alpha: 0.35), size: s * 0.3, weight: FontWeight.w700));
+      }
+      final level = r.level;
+      final bar = max(3.0, s * 0.05);
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                r.text,
+                maxLines: 1,
+                style: TextStyle(fontFamily: 'Anton', color: color, fontSize: s * 0.5, height: 1.05),
+              ),
+            ),
+          ),
+          if (r.unit != null)
+            Text(r.unit!, style: mono(color: color.withValues(alpha: 0.8), size: max(8.0, s * 0.11), weight: FontWeight.w700)),
+          if (level != null) ...[
+            SizedBox(height: bar),
+            Container(
+              width: s * 0.8,
+              height: bar,
+              alignment: Alignment.centerLeft,
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.18),
+                borderRadius: BorderRadius.circular(bar),
+              ),
+              child: FractionallySizedBox(
+                widthFactor: max(level, 0.02),
+                heightFactor: 1,
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: dark && level >= 0.85 ? Deck.warn : color,
+                    borderRadius: BorderRadius.circular(bar),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      );
+    },
+  );
 }
 
 class _Glyph extends StatelessWidget {

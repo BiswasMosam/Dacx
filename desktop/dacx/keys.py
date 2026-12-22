@@ -5,6 +5,7 @@ What a key does on the PC when the phone presses it, by kind:
     pc          mute mic, screenshot, lock, screen off
     shortcut    holds the recorded keys down and lets them go, in order
     brightness  (the phone turns it with the brightness command)
+    live        nothing: its face is a reading (live.py), asked for apart
     page        nothing here: Media and Spotify are pages on the phone
 
 Every call that reaches Windows is trapped in the tests (tests/__init__.py)
@@ -23,6 +24,7 @@ from typing import Optional
 from .actions import _com_init, find_program
 from .apps import icon_of, is_shell, runs_from
 from .deck import Deck
+from .live import Live
 
 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x0001, 0x0002
 # Keys Windows wants flagged as extended, or they arrive as their numpad twin.
@@ -263,6 +265,7 @@ class Keys:
         self._deck = deck
         self._actions = actions
         self._icons: dict[str, Optional[bytes]] = {}
+        self.live = Live()
 
     # ── The deck, for the phone ───────────────────────────────────────────────
 
@@ -281,7 +284,20 @@ class Keys:
                 raise ValueError("That key isn't on the deck any more")
             png = self.icon(k)
             return {"png": base64.b64encode(png).decode() if png else None}
+        if a == "live":
+            return {"live": self.readings()}
         raise ValueError(f"Unknown deck action: {a}")
+
+    def readings(self) -> dict:
+        """What each live key and each Sound output key shows now, by key id.
+        The phone asks every two seconds while the deck is on its screen."""
+        out = {}
+        for k in self._deck.slots():
+            if k and k["kind"] == "live":
+                out[k["id"]] = self.live.read(k["reading"])
+            elif k and k["kind"] == "pc" and k["action"] == "sound_out":
+                out[k["id"]] = self.live.read("sound")
+        return out
 
     def icon(self, k: dict) -> Optional[bytes]:
         """An app key's icon as a PNG, for the phone and the PC window."""
@@ -319,6 +335,8 @@ class Keys:
         if kind == "shortcut":
             press_keys(k["keys"])
             return {"sent": k["id"]}
+        if kind == "live":
+            return {"live": self.live.read(k["reading"])}
         raise ValueError(f"Unknown kind of key: {kind}")
 
     def launch(self, app_id: str) -> dict:
@@ -353,7 +371,9 @@ class Keys:
     def pc_action(self, action: str, k: Optional[dict] = None) -> dict:
         user32 = ctypes.windll.user32
         if action == "sound_out":
-            return self._actions.next_output((k or {}).get("outputs") or [])
+            moved = self._actions.next_output((k or {}).get("outputs") or [])
+            self.live.forget("sound")       # the phone asks again at once
+            return moved
         if action == "mute_mic":
             ep = _mic_endpoint()
             now = not ep.GetMute()

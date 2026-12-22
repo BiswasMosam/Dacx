@@ -29,6 +29,7 @@ import spotipy.oauth2
 import dacx.actions as actions
 import dacx.apps as apps
 import dacx.keys as keys
+import dacx.live as live
 import dacx.media_ctrl as media_ctrl
 
 TRAPPED: list[str] = []
@@ -67,6 +68,12 @@ def _install():
         mock.patch.object(actions, "_default_output", _trap("read the sound outputs")),
         mock.patch.object(actions, "_set_default_output", _trap("switched the sound output")),
         mock.patch.object(apps, "start_menu", _trap("read the Start menu")),
+        # Live keys: what this PC's card, cores and clock say must not decide a test.
+        mock.patch.object(live, "_gpu_reading", _trap("read the GPU")),
+        mock.patch.object(live, "_cpu_times", _trap("read the CPU")),
+        mock.patch.object(live, "_memory_load", _trap("read the memory")),
+        mock.patch.object(live, "_clock_24h", _trap("read the clock's format")),
+        mock.patch.object(live, "_now", _trap("read the clock")),
         mock.patch.object(apps, "shell_icon", _trap("read a Start menu icon")),
         mock.patch.object(spotipy.Spotify, "_internal_call", _trap("called Spotify")),
         mock.patch.object(spotipy.oauth2.SpotifyOAuth, "get_access_token", _trap("asked Spotify for a token")),

@@ -32,6 +32,7 @@ from PIL import Image, ImageTk
 from . import apps
 from . import keyface as kf
 from .deck import PAGES, PC_ACTIONS, MODIFIERS
+from .live import READINGS
 
 if TYPE_CHECKING:
     from .deck import Deck
@@ -58,7 +59,7 @@ UI       = "Segoe UI"
 ICON = os.path.join(os.path.dirname(__file__), "assets", "dacx.ico")
 PHONE_COLOURS = ("yellow", "pink", "blue", "green")
 KINDS = [("App", "app"), ("PC", "pc"), ("Shortcut", "shortcut"),
-         ("Brightness", "brightness"), ("Page", "page")]
+         ("Brightness", "brightness"), ("Live", "live"), ("Page", "page")]
 
 
 def _use_dacx_icon(win):
@@ -135,6 +136,9 @@ class AppWindow(ctk.CTk):
         self._picker: Optional[dict] = None
         self._picker_keep: Optional[tuple] = None
         self._icon_wait: set = set()          # app key paths whose icon is being read
+        # Live keys and Sound output keys: what they show, by key id (live.py).
+        self._live: dict = {}
+        self._live_busy = False
 
         self._build()
         self._show_pc_panel()
@@ -142,6 +146,7 @@ class AppWindow(ctk.CTk):
 
         self._tick()
         self._poll_spotify()
+        self._read_live()
 
         # A frameless Tk window gets no taskbar button on Windows and Tk won't
         # minimise it, so it was easy to lose behind other windows for good.
@@ -284,11 +289,13 @@ class AppWindow(ctk.CTk):
         pub = public_key(key)
         muted = self._mic_muted.get(key["id"], False)
         icon = self._app_key_icon(key) if key["kind"] == "app" else None
-        sig = (repr(sorted(pub.items())), size, muted, bool(icon))
+        reading = self._live.get(key["id"])
+        sig = (repr(sorted(pub.items())), size, muted, bool(icon), repr(reading))
         if sig not in self._images:
             if len(self._images) > 300:
                 self._images.clear()
-            self._images[sig] = ImageTk.PhotoImage(kf.render(pub, size, icon, mic_muted=muted))
+            self._images[sig] = ImageTk.PhotoImage(kf.render(pub, size, icon, mic_muted=muted,
+                                                             live=reading))
         return self._images[sig]
 
     def _app_key_icon(self, key: dict):
@@ -362,7 +369,7 @@ class AppWindow(ctk.CTk):
         key = slots[self._sel] if self._sel < len(slots) else None
         if not key:
             return "EMPTY"
-        return {"app": "APP", "pc": "PC", "shortcut": "SHORTCUT",
+        return {"app": "APP", "pc": "PC", "shortcut": "SHORTCUT", "live": "LIVE",
                 "brightness": "BRIGHTNESS", "page": "PAGE"}.get(key["kind"], "KEY")
 
     def _selection(self, slot: int, color: str, tag: Optional[str] = None):
@@ -511,6 +518,15 @@ class AppWindow(ctk.CTk):
                                 [(v, k) for k, v in PAGES.items()], {"kind": "page"})
         elif kind == "shortcut":
             self._shortcut_fields(area, slot, same)
+        elif kind == "live":
+            self._choice_fields(area, slot, same, "reading",
+                                [(v, k) for k, v in READINGS.items()], {"kind": "live"})
+            gpu = same and same["reading"].startswith("gpu")
+            note = ("No NVIDIA graphics card to read on this PC."
+                    if gpu and same["id"] in self._live and self._live[same["id"]] is None
+                    else "Read every two seconds while the deck is on your phone.")
+            ctk.CTkLabel(area, text=note, font=(UI, 12), text_color=MUTED, justify="left",
+                         anchor="w", wraplength=290).pack(fill="x", pady=(4, 0))
         elif kind == "brightness":
             if not same:
                 self.after(0, lambda: self._apply(slot, {"kind": "brightness"}))
@@ -1074,6 +1090,33 @@ class AppWindow(ctk.CTk):
         self.after(750, self._draw)
 
     # ── Ticking ───────────────────────────────────────────────────────────────
+
+    def _read_live(self):
+        """Every two seconds while the window is on screen: the readings of
+        its live keys, read off the window's thread (a new sound output's
+        name takes 400 ms), then the deck drawn again if one changed."""
+        self.after(2000, self._read_live)
+        if self._live_busy or not self.winfo_viewable():
+            return
+        if not any(k and (k["kind"] == "live" or k.get("action") == "sound_out")
+                   for k in self._deck.slots()):
+            return
+        self._live_busy = True
+
+        def work():
+            try:
+                now = self._keys.readings()
+            except Exception as e:
+                print(f"[Dacx] {e!r}")
+                now = self._live
+
+            def show():
+                self._live_busy = False
+                if now != self._live:
+                    self._live = now
+                    self._draw()
+            self._on_tk(show)
+        threading.Thread(target=work, daemon=True, name="dacx-live").start()
 
     def _tick(self):
         """Once a second: a phone in the other orientation is a new grid."""

@@ -21,11 +21,12 @@ import uuid
 from typing import Callable, Optional
 
 from .actions import default_apps, find_program
+from .live import READINGS
 
 PAGES = {"media": "Media", "spotify": "Spotify"}
 PC_ACTIONS = {"mute_mic": "Mute mic", "screenshot": "Screenshot",
               "lock": "Lock", "screen_off": "Screen off", "sound_out": "Sound output"}
-KINDS = ("page", "app", "pc", "shortcut", "brightness")
+KINDS = ("page", "app", "pc", "shortcut", "brightness", "live")
 # Sticky-note colours (docs/standards: the canvas look). "plain" is the dark key.
 COLORS = ("plain", "orange", "yellow", "pink", "green", "blue")
 MAX_SLOTS = 60
@@ -146,6 +147,11 @@ def clean_key(k) -> dict:
         out["label"] = label or combo_text(out["keys"])
     elif kind == "brightness":
         out["label"] = label or "Brightness"
+    elif kind == "live":
+        if k.get("reading") not in READINGS:
+            raise ValueError(f"Unknown reading: {k.get('reading')}")
+        out["reading"] = k["reading"]
+        out["label"] = label or READINGS[k["reading"]]
     return out
 
 
@@ -157,6 +163,8 @@ def public_key(k: dict) -> dict:
         out["page"] = k["page"]
     elif k["kind"] == "pc":
         out["action"] = k["action"]
+    elif k["kind"] == "live":
+        out["reading"] = k["reading"]
     elif k["kind"] == "shortcut":
         out["combo"] = combo_text(k["keys"])
     elif k["kind"] == "app":

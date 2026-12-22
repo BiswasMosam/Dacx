@@ -75,6 +75,20 @@ The keys live on the PC, in `%APPDATA%\Dacx\deck.json`, and are edited in the PC
 
 Slots are in reading order and `null` is an empty slot. `color` is a sticky-note colour (`plain`, `orange`, `yellow`, `green`, `pink`, `blue`; a PC from before 0.2.2 may still say `violet`, which the phone draws orange). `icon` is a token for caching an app's icon, which comes from `{"type": "deck", "action": "icon", "keyId": "a41f09c2"}` as `{"png": "<base64>"}`, or `null` when the program has none to read. `missing` means the app isn't where its key says.
 
+A live key's face is a reading from the PC. The phone asks for every reading on its deck in one message, every two seconds while the deck is on screen and has a live key or a Sound output key:
+
+```json
+{"type": "deck", "action": "live"}
+```
+
+```json
+{"live": {"c3e1a907": {"text": "56", "unit": "°C", "level": 0.56},
+          "5b0e22d4": {"text": "9:41", "unit": "PM"},
+          "out": {"text": "Headphones"}}}
+```
+
+`level` (0 to 1) is the bar along the key, left out where a bar means nothing. `null` is a reading the PC can't take (a GPU reading on a PC without an NVIDIA card). A Sound output key's reading is where the sound is going, which the phone shows as its label. A reading is kept 1.5 seconds, so two phones asking at once read the PC once; the deck's `rev` does not change when a reading does. A PC from before live keys answers `Unknown deck action: live`, and the phone stops asking.
+
 After an edit in the PC window, the PC tells every phone at once, and the phone asks for the deck:
 
 ```json
@@ -86,9 +100,10 @@ A press is `{"type": "press", "keyId": "a41f09c2"}`. What comes back depends on 
 | `kind` | What the PC does | Reply |
 |---|---|---|
 | `app` | Brings the program's window forward (restoring it if minimised), or opens it | `focused` or `opened`: the key's id |
-| `pc` | `mute_mic` toggles the default microphone; `screenshot` presses Win+Print Screen; `lock` locks; `screen_off` turns the screens off | `micMuted`, or `done` |
+| `pc` | `mute_mic` toggles the default microphone; `screenshot` presses Win+Print Screen; `lock` locks; `screen_off` turns the screens off; `sound_out` moves the sound to the next output in its list | `micMuted`, `output`, or `done` |
 | `shortcut` | Holds the recorded keys down in order and lets them go in reverse | `sent` |
 | `brightness` | Nothing: the phone turns it with the `brightness` command | `brightness` |
+| `live` | Nothing: `reading` is `gpu_temp`, `gpu_load`, `cpu`, `ram` or `clock` | `live`: its reading |
 | `page` | Nothing: Media and Spotify are pages on the phone. The press only shows in the PC window | `page` |
 
 ## Commands
@@ -107,7 +122,7 @@ After signing in, every command may carry an `"id"`, which comes back on its rep
 | `spotify` | `shuffle` · `repeat` | `value`: `true/false` · `off/context/track` | `spotify` |
 | `spotify` | `queue` · `devices` | | `current` + `queue` · `devices` |
 | `spotify` | `transfer` | `deviceId` | `spotify` |
-| `deck` | `get` · `icon` | `rev`, `cols`, `rows` · `keyId` | see "The deck" |
+| `deck` | `get` · `icon` · `live` | `rev`, `cols`, `rows` · `keyId` · none | see "The deck" |
 | `press` | | `keyId` | see "The deck" |
 | `launch` | | `appId` | `launched` (Dacx Mobile 0.2.0; an app key by its id) |
 

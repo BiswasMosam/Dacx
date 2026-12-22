@@ -16,12 +16,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Answers like the desktop app would, without a socket.
 class FakeLink extends DeckLink {
-  FakeLink({this.authorized = true, this.playing = true}) {
+  FakeLink({this.authorized = true, this.playing = true, this.livePc = true}) {
     pcName = 'Dexter';
   }
 
   final bool authorized;
   final bool playing;
+
+  /// false: a PC from before live keys (0.3.0), which refuses the question.
+  final bool livePc;
+  int gpu = 56;
   final calls = <String>[];
   final sent = <Map<String, dynamic>>[];
 
@@ -38,10 +42,16 @@ class FakeLink extends DeckLink {
       {'id': 'meet', 'kind': 'shortcut', 'label': 'Ctrl+Shift+M', 'combo': 'Ctrl+Shift+M', 'color': 'pink'},
       {'id': 'bright', 'kind': 'brightness', 'label': 'Brightness', 'color': 'plain'},
       {'id': 'lock', 'kind': 'pc', 'action': 'lock', 'label': 'Lock', 'color': 'plain'},
+      {'id': 'temp', 'kind': 'live', 'reading': 'gpu_temp', 'label': 'GPU temp', 'color': 'plain'},
+      {'id': 'time', 'kind': 'live', 'reading': 'clock', 'label': 'Clock', 'color': 'yellow'},
+      {'id': 'out', 'kind': 'pc', 'action': 'sound_out', 'label': 'Sound output', 'color': 'plain'},
     ],
   };
 
   bool micMuted = false;
+
+  /// The deck this PC has now; a test swaps it to edit the deck on the PC.
+  Map<String, Object> pcDeck = deck;
 
   LinkState linkState = LinkState.online;
 
@@ -56,8 +66,18 @@ class FakeLink extends DeckLink {
       throw DeckError("Gone isn't at C:\\Gone.exe. Fix it in Dacx on your PC.");
     }
     if (type == 'press' && args['keyId'] == 'mic') return {'micMuted': micMuted = !micMuted};
+    if (type == 'deck' && args['action'] == 'live') {
+      if (!livePc) throw DeckError('Unknown deck action: live');
+      return {
+        'live': {
+          'temp': {'text': '$gpu', 'unit': '°C', 'level': gpu / 100},
+          'time': {'text': '9:41', 'unit': 'PM'},
+          'out': {'text': 'Headphones'},
+        },
+      };
+    }
     return switch ((type, args['action'])) {
-      ('deck', 'get') => args['rev'] == deck['rev'] ? {'rev': deck['rev']} : deck,
+      ('deck', 'get') => args['rev'] == pcDeck['rev'] ? {'rev': pcDeck['rev']} : pcDeck,
       ('deck', 'icon') => {'png': null},
       ('brightness', 'get') => {'brightness': 70},
       ('media', 'state') => {
@@ -232,6 +252,57 @@ void main() {
             if (m['type'] == 'brightness' && m['action'] == 'set') m['value'],
         ];
         expect(sets, [10, 70]);
+        await _close(tester);
+      });
+
+      testWidgets('deck: live keys show what the PC reads, every two seconds', (tester) async {
+        final link = FakeLink();
+        await _show(tester, size, link, const DeckScreen());
+        expect(find.text('56'), findsOneWidget);
+        expect(find.text('°C'), findsOneWidget);
+        expect(find.text('9:41'), findsOneWidget);
+        expect(find.text('PM'), findsOneWidget);
+        // The Sound output key says where the sound is going.
+        expect(find.text('HEADPHONES'), findsOneWidget);
+        expect(find.text('SOUND OUTPUT'), findsNothing);
+        link.gpu = 88;
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump();
+        expect(find.text('88'), findsOneWidget);
+        await _close(tester);
+      });
+
+      testWidgets('deck: a live key added on the PC reads at once, not two seconds later', (tester) async {
+        final link = FakeLink()..pcDeck = {'rev': 'r0', 'slots': (FakeLink.deck['slots'] as List).sublist(0, 9)};
+        await _show(tester, size, link, const DeckScreen());
+        expect(link.calls, isNot(contains('deck.live')));
+        await tester.pump(const Duration(seconds: 3));
+        link.pcDeck = FakeLink.deck; // the PC window added the live keys
+        link.onDeckChanged?.call();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('56'), findsOneWidget);
+        await _close(tester);
+      });
+
+      testWidgets('deck: pressing Sound output shows the new output at once', (tester) async {
+        final link = FakeLink();
+        await _show(tester, size, link, const DeckScreen());
+        final before = link.calls.where((c) => c == 'deck.live').length;
+        await tester.tap(find.text('HEADPHONES'));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(link.calls, contains('press.out'));
+        expect(link.calls.where((c) => c == 'deck.live').length, before + 1);
+        await _close(tester);
+      });
+
+      testWidgets('deck: a PC from before live keys is asked once, and the keys still draw', (tester) async {
+        final link = FakeLink(livePc: false);
+        await _show(tester, size, link, const DeckScreen());
+        await tester.pump(const Duration(seconds: 7));
+        expect(link.calls.where((c) => c == 'deck.live').length, 1);
+        expect(find.text('GPU TEMP'), findsOneWidget);
+        expect(find.text('··'), findsNWidgets(2));
+        expect(find.text('SOUND OUTPUT'), findsOneWidget);
         await _close(tester);
       });
 

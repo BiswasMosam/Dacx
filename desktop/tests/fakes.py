@@ -11,6 +11,7 @@ from unittest import mock
 
 import dacx.actions as actions
 import dacx.keys as keys
+import dacx.live as live
 import dacx.media_ctrl as media_ctrl
 
 _PLAYING, _PAUSED = 4, 5   # GlobalSystemMediaTransportControlsSessionPlaybackStatus
@@ -93,11 +94,15 @@ class FakePc:
     locked, screen_off: how many times each was asked for.
     outputs: (id, name) for each sound output plugged in; output: the one
         playing; switched: each output the sound was moved to.
+    gpu: (°C, load %) of the NVIDIA card, or None for a PC without one.
+    cpu: the share of time the cores are busy, 0 to 1. memory: % in use.
+    clock: (hour, minute) on the PC; clock24: Windows shows 24 hours.
     """
 
     def __init__(self, volume=40, muted=False, brightness=70, session=None,
                  windows=(), minimised=(), stubborn=False, mic_muted=False, mic=True,
-                 outputs=(), output=None):
+                 outputs=(), output=None, gpu=(56, 37), cpu=0.25, memory=48,
+                 clock=(21, 5), clock24=False):
         self.endpoint = FakeEndpoint(volume / 100, muted)
         self.screens = list(brightness) if isinstance(brightness, (list, tuple)) else [brightness]
         self.session = session
@@ -114,6 +119,9 @@ class FakePc:
         self.outputs = list(outputs)
         self.output = output
         self.switched: list[str] = []
+        self.gpu, self.cpu, self.memory = gpu, cpu, memory
+        self.clock, self.clock24 = clock, clock24
+        self._ticks = self._idle = 0   # the cores' clocks, in 100 ns: one second a read
         self.screen_off = 0
         self._patches = []
 
@@ -151,6 +159,15 @@ class FakePc:
     def _set_output(self, device_id):
         self.switched.append(device_id)
         self.output = device_id
+
+    def _cpu_times(self):
+        self._ticks += 10_000_000
+        self._idle += round(10_000_000 * (1 - self.cpu))
+        return self._idle, self._ticks
+
+    def _now(self):
+        import time
+        return time.struct_time((2026, 12, 22, *self.clock, 0, 1, 356, 0))
 
     def _get_microphone(self):
         return None if self.mic is None else SimpleNamespace(EndpointVolume=self.mic)
@@ -204,6 +221,12 @@ class FakePc:
             mock.patch.object(actions, "_list_outputs", lambda: list(self.outputs)),
             mock.patch.object(actions, "_default_output", lambda: self.output),
             mock.patch.object(actions, "_set_default_output", self._set_output),
+            mock.patch.object(live, "_gpu_reading", lambda: self.gpu),
+            mock.patch.object(live, "_cpu_times", self._cpu_times),
+            mock.patch.object(live, "_memory_load", lambda: self.memory),
+            mock.patch.object(live, "_clock_24h", lambda: self.clock24),
+            mock.patch.object(live, "_now", self._now),
+            mock.patch.object(live, "_wait", lambda s: None),
             mock.patch.object(sbc, "get_brightness", self._get_brightness),
             mock.patch.object(sbc, "set_brightness", self._set_brightness),
             mock.patch("subprocess.Popen", self._popen),

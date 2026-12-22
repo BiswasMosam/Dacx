@@ -18,11 +18,12 @@ class KeySpec {
     this.combo,
     this.icon,
     this.missing = false,
+    this.reading,
   });
 
   final String id;
 
-  /// page, app, pc, shortcut or brightness.
+  /// page, app, pc, shortcut, brightness or live.
   final String kind;
   final String label;
 
@@ -33,6 +34,11 @@ class KeySpec {
   final String? combo; // Ctrl+Shift+M, to show
   final String? icon; // the app icon's cache token
   final bool missing; // the app isn't where its key says
+  final String? reading; // a live key's: gpu_temp, gpu_load, cpu, ram, clock
+
+  /// Its face shows something the PC reads every two seconds: a live key's
+  /// number, or the output a Sound output key is playing on.
+  bool get isLive => kind == 'live' || (kind == 'pc' && action == 'sound_out');
 
   static KeySpec? fromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -49,8 +55,34 @@ class KeySpec {
       combo: s('combo'),
       icon: s('icon'),
       missing: raw['missing'] == true,
+      reading: s('reading'),
     );
   }
+}
+
+/// What a live key shows now: 56 °C, filled to 0.56. [level] is left out
+/// where a bar means nothing (the clock, a sound output's name).
+class LiveReading {
+  const LiveReading(this.text, {this.unit, this.level});
+
+  final String text;
+  final String? unit;
+  final double? level;
+
+  static LiveReading? fromJson(Object? raw) {
+    if (raw is! Map || raw['text'] is! String) return null;
+    final level = raw['level'];
+    return LiveReading(
+      raw['text'] as String,
+      unit: raw['unit'] is String ? raw['unit'] as String : null,
+      level: level is num ? level.toDouble().clamp(0.0, 1.0) : null,
+    );
+  }
+
+  /// Every reading in the PC's answer, by key id; null where it can't read one.
+  static Map<String, LiveReading?> allFrom(Object? raw) => raw is Map
+      ? {for (final e in raw.entries) if (e.key is String) e.key as String: fromJson(e.value)}
+      : const {};
 }
 
 /// The deck: keys in reading order, null for an empty slot. The phone lays

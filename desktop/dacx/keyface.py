@@ -112,7 +112,9 @@ def empty_slot(size: int, hover: bool = False) -> Image.Image:
 
 
 def render(key: dict, size: int, icon_png: Optional[bytes] = None,
-           mic_muted: bool = False) -> Image.Image:
+           mic_muted: bool = False, live: Optional[dict] = None) -> Image.Image:
+    """live: what a live key reads now, or where a Sound output key's sound
+    is going (live.py); None before the first reading."""
     n = size * S
     color = key.get("color", "plain")
     kind, page = key.get("kind"), key.get("page")
@@ -161,6 +163,8 @@ def render(key: dict, size: int, icon_png: Optional[bytes] = None,
         text = "+\n".join(parts) if len(parts) > 2 else "+".join(parts)
         f = _fit(d, text, MONO_BOLD, int(max(11, min(18, size * 0.2)) * S), ax1 - ax0)
         _centre_text(d, art, text, f, _rgba(fg))
+    elif kind == "live":
+        _reading(d, art, live, fg, fill)
     elif kind == "brightness":
         cx, cy, r = (ax0 + ax1) / 2, (ay0 + ay1) / 2, side * 0.42
         d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=_rgba(KNOB), outline=_rgba("#FFFFFF", 20), width=S)
@@ -169,6 +173,8 @@ def render(key: dict, size: int, icon_png: Optional[bytes] = None,
             _centre_text(d, (cx - r, cy - r, cx + r, cy + r), GLYPHS["brightness"], f, _rgba(WARN))
 
     label = (key.get("label") or "").upper()
+    if kind == "pc" and key.get("action") == "sound_out" and live and live.get("text"):
+        label = live["text"].upper()           # where the sound is going now
     if kind == "shortcut" and label == (key.get("combo") or "").upper():
         label = "SHORTCUT"
     # Shrink to fit a small key (a phone upright shows 3 x 8), and only then cut.
@@ -183,6 +189,40 @@ def render(key: dict, size: int, icon_png: Optional[bytes] = None,
         cx, cy = n - max(6, min(12, size * 0.09)) * S - r, max(6, min(12, size * 0.09)) * S + r
         d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=_rgba(lit))
     return img.resize((size, size), Image.LANCZOS)
+
+
+def _mix(a: str, b: str, t: float) -> tuple:
+    """a, moved t of the way to b, opaque. Pillow's draw replaces pixels
+    rather than blending them, so a see-through colour would cut a hole."""
+    pa, pb = _rgba(a), _rgba(b)
+    return tuple(round(x + (y - x) * t) for x, y in zip(pa[:3], pb[:3])) + (255,)
+
+
+def _reading(d, art, live: Optional[dict], color: str, fill: str):
+    """A live key's face: the number big, its unit small under it, and a bar
+    filled to its level. Two dots until the first reading comes."""
+    ax0, ay0, ax1, ay1 = art
+    w, h = ax1 - ax0, ay1 - ay0
+    unit = (live or {}).get("unit") or ""
+    level = (live or {}).get("level")
+    bar_h = max(2 * S, int(h * 0.06))
+    num_box = (ax0, ay0, ax1, ay1 - bar_h * 3 - (int(h * 0.18) if unit else 0))
+    if live and live.get("text"):
+        f = _fit(d, live["text"], ANTON, int((num_box[3] - num_box[1]) * 0.95), int(w * 0.9))
+        _centre_text(d, num_box, live["text"], f, _rgba(color))
+    else:
+        _centre_text(d, num_box, "··", _font(MONO_BOLD, int(h * 0.3)), _mix(fill, color, 0.35))
+    if unit:
+        _centre_text(d, (ax0, num_box[3], ax1, ay1 - bar_h * 2), unit,
+                     _font(MONO_BOLD, int(h * 0.14)), _mix(fill, color, 0.8))
+    if isinstance(level, (int, float)):
+        x0, x1, y1 = ax0 + w * 0.12, ax1 - w * 0.12, ay1 - bar_h
+        d.rounded_rectangle((x0, y1 - bar_h, x1, y1), bar_h / 2, fill=_mix(fill, color, 0.18))
+        # Running hot shows in amber, on a dark key; a note's ink is already dark.
+        lit = WARN if level >= 0.85 and fill == KEY else color
+        if level > 0:
+            d.rounded_rectangle((x0, y1 - bar_h, x0 + max(bar_h, (x1 - x0) * min(1, level)), y1),
+                                bar_h / 2, fill=_rgba(lit))
 
 
 def _media_glyph(d, art, side, color):

@@ -75,6 +75,7 @@ desktop/
 │   ├── deck.py           # deck.json: the keys, in slots; what the phone is told about each
 │   ├── keys.py           # What each kind of key does: open or bring forward, PC keys, shortcuts
 │   ├── apps.py           # The Start menu's apps and games with their icons, for the App picker
+│   ├── live.py           # Live keys' readings: GPU (the NVIDIA driver's nvml.dll), CPU, memory, clock, sound output
 │   ├── tray.py           # The tray icon and its menu: Open, Pair a phone, Start with Windows, Quit
 │   ├── autostart.py      # Start with Windows: this user's Run key, started with --tray
 │   ├── single.py         # One Dacx at a time: a second start shows the first one's window
@@ -89,7 +90,7 @@ desktop/
 └── tests/                # The real server and wiring, with a fake PC underneath
 ```
 
-Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing and keys, the lock after wrong codes, a web page refused, finding the PC on the network, Start with Windows and the tray menu, one copy at a time, replies matched to taps, the knob, Pause that never toggles, the deck and every kind of key (an open app brought forward, a minimised one restored, Windows refusing a background app got round, a shortcut held and let go in order), an edit pushed to the phone, Spotify's errors, the App picker's list (web links, manuals and uninstallers left out, games told apart, a shortcut with arguments kept apart from its program) and a Store app or a game opened and brought forward. The speakers, microphone, keys, programs, their windows, the lock, the screen, media session, Spotify, the registry, the tray and the Start menu are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
+Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing and keys, the lock after wrong codes, a web page refused, finding the PC on the network, Start with Windows and the tray menu, one copy at a time, replies matched to taps, the knob, Pause that never toggles, the deck and every kind of key (an open app brought forward, a minimised one restored, Windows refusing a background app got round, a shortcut held and let go in order), an edit pushed to the phone, Spotify's errors, the App picker's list (web links, manuals and uninstallers left out, games told apart, a shortcut with arguments kept apart from its program) a Store app or a game opened and brought forward, the Sound output key, and live keys (each reading, a PC without an NVIDIA card, one reading shared by two phones, the deck unchanged when a reading changes). The speakers, microphone, keys, programs, their windows, the lock, the screen, media session, Spotify, the registry, the tray, the Start menu, the GPU, the CPU, the memory and the clock are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
 
 ### Building Dacx.exe
 
