@@ -289,6 +289,32 @@ void main() {
         await _close(tester);
       });
 
+      testWidgets('deck: when the PC moves to an app\'s deck, its keys and its name show', (tester) async {
+        final link = FakeLink();
+        await _show(tester, size, link, const DeckScreen());
+        // An edit to the same deck: new keys, no name.
+        link.pcDeck = {...FakeLink.deck, 'rev': 'r-edit'};
+        link.onDeckChanged?.call();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('MAIN'), findsNothing);
+        // The game came to the front on the PC.
+        link.pcDeck = {
+          'rev': 'r-hades',
+          'deck': {'id': 'd1', 'name': 'Hades'},
+          'slots': [
+            {'id': 'dash', 'kind': 'shortcut', 'label': 'Dash', 'color': 'plain', 'combo': 'Space'},
+          ],
+        };
+        link.onDeckChanged?.call();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('HADES'), findsOneWidget);
+        expect(find.text('DASH'), findsOneWidget);
+        expect(find.text('MEDIA'), findsNothing);
+        await tester.pump(const Duration(milliseconds: 2500));
+        expect(find.text('HADES'), findsNothing);
+        await _close(tester);
+      });
+
       testWidgets('deck: pressing Sound output shows the new output at once', (tester) async {
         final link = FakeLink();
         await _show(tester, size, link, const DeckScreen());

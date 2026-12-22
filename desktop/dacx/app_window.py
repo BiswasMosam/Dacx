@@ -31,7 +31,7 @@ from PIL import Image, ImageTk
 
 from . import apps
 from . import keyface as kf
-from .deck import PAGES, PC_ACTIONS, MODIFIERS, MAX_STEPS, combo_text
+from .deck import MAIN, PAGES, PC_ACTIONS, MODIFIERS, MAX_STEPS, combo_text
 from .live import READINGS
 
 if TYPE_CHECKING:
@@ -141,6 +141,13 @@ class AppWindow(ctk.CTk):
         # Live keys and Sound output keys: what they show, by key id (live.py).
         self._live: dict = {}
         self._live_busy = False
+        # A deck per app (ADR 0032): the deck being edited, the deck tabs'
+        # places on the canvas, and the deck the phones were last seen showing.
+        self._edit = MAIN
+        self._tabs: list = []
+        self._shown_seen = deck.active
+        self._prog_names: dict = {}
+        self._deck_panel_for: Optional[str] = None
 
         self._build()
         self._show_pc_panel()
@@ -265,6 +272,7 @@ class AppWindow(ctk.CTk):
             self.after_cancel(self._label_after)
             self._label_after = None
         self._recording = False
+        self._deck_panel_for = None
         for w in self._body.winfo_children():
             w.destroy()
 
@@ -326,13 +334,14 @@ class AppWindow(ctk.CTk):
         for y in range(0, ch, 24):
             cv.create_line(0, y, cw, y, fill=kf.GRID)
 
+        self._draw_tabs()
         cols, rows, size, gap, x0, y0, fw, fh = self._geometry()
-        slots = self._deck.slots()
+        slots = self._slots()
         clients = self._server.get_clients()
         who = clients[-1]["name"] if clients else None
         # A design tool's frame name, over its top-left corner.
         title = cv.create_text(x0, y0 - 18, anchor="sw", font=(MONO, 10, "bold"), fill=TEXT,
-                               text=f"DECK  {cols} × {rows}")
+                               text=f"{self._deck_name(self._edit).upper()}  {cols} × {rows}")
         cv.create_text(cv.bbox(title)[2] + 14, y0 - 18, anchor="sw", font=(MONO, 9), fill=MUTED,
                        text=f"as {who} lays it out" if who else "as your phone lays it out")
 
@@ -406,9 +415,16 @@ class AppWindow(ctk.CTk):
     def _on_hover(self, e):
         if not self._dragging:
             self._set_hover(self._slot_at(e.x, e.y))
+            if self._tab_at(e.x, e.y):
+                self._cv.configure(cursor="hand2")
 
     def _on_press(self, e):
         self._cv.focus_set()
+        tab = self._tab_at(e.x, e.y)
+        if tab:
+            self._press = None
+            self._open_tab(tab)
+            return
         self._press = (self._slot_at(e.x, e.y), e.x, e.y)
         self._dragging = False
 
@@ -416,7 +432,7 @@ class AppWindow(ctk.CTk):
         if not self._press:
             return
         src, px, py = self._press
-        slots = self._deck.slots()
+        slots = self._slots()
         if src is None or src >= len(slots) or slots[src] is None:
             return
         if not self._dragging and abs(e.x - px) + abs(e.y - py) < 6:
@@ -437,7 +453,7 @@ class AppWindow(ctk.CTk):
             self._dragging = False
             dst, self._drop = self._drop, None
             if dst is not None and dst != src:
-                self._deck.move(src, dst)
+                self._deck.move(src, dst, deck=self._edit)
                 self._select(dst)
                 return
             self._draw()
@@ -453,13 +469,13 @@ class AppWindow(ctk.CTk):
     # ── Selecting ─────────────────────────────────────────────────────────────
 
     def _key_in(self, slot: int) -> Optional[dict]:
-        slots = self._deck.slots()
+        slots = self._slots()
         return slots[slot] if slot is not None and slot < len(slots) else None
 
     def _select(self, slot: Optional[int]):
         self._sel = slot
         if slot is None:
-            self._show_pc_panel()
+            self._show_home_panel()
         else:
             self._show_slot_panel(slot)
         self._draw()
@@ -467,7 +483,7 @@ class AppWindow(ctk.CTk):
     def _apply(self, slot: int, key: Optional[dict]) -> bool:
         """Saves the slot. The deck pushes the change to the phones."""
         try:
-            self._deck.put(slot, key)
+            self._deck.put(slot, key, deck=self._edit)
         except ValueError as e:
             self._error(str(e))
             return False
@@ -478,6 +494,275 @@ class AppWindow(ctk.CTk):
     def _error(self, text: str):
         if getattr(self, "_err", None) and self._err.winfo_exists():
             self._err.configure(text=text)
+
+    # ── Decks: the main one and one per app (ADR 0032) ───────────────────────
+
+    def _slots(self) -> list:
+        """The slots of the deck being edited (the main one if it was deleted)."""
+        try:
+            return self._deck.slots(self._edit)
+        except ValueError:
+            self._edit = MAIN
+            return self._deck.slots()
+
+    def _deck_name(self, deck_id: str) -> str:
+        return next((d["name"] for d in self._deck.decks() if d["id"] == deck_id), "Main")
+
+    def _draw_tabs(self):
+        """The decks as a design tool's page tabs along the top of the canvas.
+        The green dot is the deck the phones show now."""
+        cv = self._cv
+        x, y = 28, 30
+        self._tabs = []
+        for d in self._deck.decks() + [{"id": None, "name": "+ App deck"}]:
+            on = d["id"] == self._edit
+            name = d["name"] if len(d["name"]) <= 16 else d["name"][:15] + "…"
+            tx = x
+            if d["id"] is not None and d["id"] == self._deck.active:
+                cv.create_oval(x, y - 3, x + 6, y + 3, fill=SUCCESS, outline="")
+                tx += 11
+            t = cv.create_text(tx, y, anchor="w", font=(MONO, 10, "bold"),
+                               text=name.upper(), fill=TEXT if on else MUTED)
+            x1 = cv.bbox(t)[2]
+            if on:
+                cv.create_line(x, y + 12, x1, y + 12, fill=ACCENT, width=2)
+            self._tabs.append((x - 6, y - 12, x1 + 6, y + 14, d["id"] or "+"))
+            x = x1 + 22
+
+    def _tab_at(self, x: int, y: int) -> Optional[str]:
+        return next((t for x0, y0, x1, y1, t in self._tabs if x0 <= x < x1 and y0 <= y < y1), None)
+
+    def _open_tab(self, tab: str):
+        self._sel = None
+        if tab == "+":
+            self._show_program_picker(None)
+        else:
+            self._edit = tab
+            self._show_home_panel()
+        self._draw()
+
+    def _show_home_panel(self):
+        """With no slot selected: this PC on the main deck, the deck itself on an app deck."""
+        if self._edit == MAIN:
+            self._show_pc_panel()
+        else:
+            self._show_deck_panel(self._edit)
+
+    def _show_deck_panel(self, deck_id: str):
+        self._clear_body()
+        b = self._body
+        d = next((d for d in self._deck.decks() if d["id"] == deck_id), None)
+        if d is None:
+            self._edit = MAIN
+            self._show_pc_panel()
+            return
+        head = ctk.CTkFrame(b, fg_color="transparent")
+        head.pack(fill="x", pady=(6, 0))
+        _caps(head, "App deck", TEXT).pack(side="left")
+        if deck_id == self._deck.active:
+            _caps(head, "on the phones now", SUCCESS).pack(side="right")
+
+        name = ctk.CTkEntry(b, height=40, corner_radius=4, fg_color=FIELD, border_color=LINE,
+                            text_color=TEXT, font=(UI, 18, "bold"))
+        name.insert(0, d["name"])
+        name.pack(fill="x", pady=(10, 0))
+
+        def save_name():
+            self._label_after = None
+            text = name.get().strip()
+            if text and text != self._deck_name(deck_id):
+                try:
+                    self._deck.edit_deck(deck_id, name=text)
+                except ValueError as e:
+                    self._error(str(e))
+                self._draw()
+
+        def later(_e=None):
+            if self._label_after:
+                self.after_cancel(self._label_after)
+            self._label_after = self.after(600, save_name)
+        name.bind("<KeyRelease>", later)
+        name.bind("<Return>", lambda e: save_name())
+
+        _caps(b, "Follows").pack(fill="x", pady=(18, 0))
+        ctk.CTkLabel(b, text="The phones show this deck while one of these is in front.",
+                     font=(UI, 11), text_color=MUTED, anchor="w", justify="left",
+                     wraplength=280).pack(fill="x", pady=(2, 6))
+        for path in d["apps"]:
+            row = ctk.CTkFrame(b, fg_color=FIELD, corner_radius=4, height=36)
+            row.pack(fill="x", pady=(0, 4))
+            icon = self._program_icon(path)
+            ctk.CTkLabel(row, text="", image=icon, width=24).pack(side="left", padx=(8, 6), pady=6)
+            ctk.CTkLabel(row, text=self._program_name(path), font=(UI, 12), text_color=TEXT,
+                         anchor="w").pack(side="left", fill="x", expand=True)
+            if len(d["apps"]) > 1:
+                ctk.CTkButton(row, text="✕", width=28, height=26, corner_radius=4, fg_color="transparent",
+                              hover_color=LINE, text_color=MUTED, font=(UI, 11),
+                              command=lambda p=path: self._edit_apps(
+                                  deck_id, [a for a in d["apps"] if a != p])
+                              ).pack(side="right", padx=4)
+        ctk.CTkButton(b, text="Add a program", height=30, corner_radius=4, fg_color=FIELD,
+                      hover_color=LINE, text_color=TEXT, font=(UI, 11),
+                      command=lambda: self._show_program_picker(deck_id)).pack(fill="x", pady=(4, 0))
+
+        self._err = ctk.CTkLabel(b, text="", font=(UI, 11), text_color=DANGER, anchor="w",
+                                 wraplength=280, justify="left")
+        self._err.pack(fill="x", pady=(8, 0))
+
+        bottom = ctk.CTkFrame(b, fg_color="transparent", height=28)
+        bottom.pack(side="bottom", fill="x")
+        self._deck_panel_for = deck_id
+        if self._apps is None:
+            self._load_apps()       # the Start menu's names; the panel is shown again then
+
+        def ask():
+            for w in bottom.winfo_children():
+                w.destroy()
+            ctk.CTkLabel(bottom, text=f"Delete {d['name']} and its keys?", font=(UI, 11),
+                         text_color=TEXT, anchor="w").pack(side="left")
+            ctk.CTkButton(bottom, text="Keep", width=60, height=28, corner_radius=4, fg_color=FIELD,
+                          hover_color=LINE, text_color=TEXT, font=(UI, 11),
+                          command=lambda: self._show_deck_panel(deck_id)).pack(side="right")
+            ctk.CTkButton(bottom, text="Delete", width=64, height=28, corner_radius=4, fg_color=DANGER,
+                          hover_color=DANGER, text_color="#FFFFFF", font=(UI, 11),
+                          command=lambda: self._delete_deck(deck_id)).pack(side="right", padx=(0, 6))
+        ctk.CTkButton(bottom, text="Delete deck", width=100, height=28, corner_radius=4, fg_color=FIELD,
+                      hover_color=DANGER, text_color=MUTED, font=(UI, 11), command=ask).pack(side="left")
+
+    def _edit_apps(self, deck_id: str, apps_: list):
+        try:
+            self._deck.edit_deck(deck_id, apps=apps_)
+        except ValueError as e:
+            self._error(str(e))
+            return
+        self._show_deck_panel(deck_id)
+
+    def _delete_deck(self, deck_id: str):
+        self._deck.remove_deck(deck_id)
+        self._edit, self._sel = MAIN, None
+        self._show_pc_panel()
+        self._draw()
+
+    def _open_programs(self) -> list:
+        """(path, name) for each program with a window open now, Dacx's own
+        left out. The path is the program that runs, so a game started
+        through its launcher is recognised by the game itself."""
+        from .keys import top_windows
+        try:
+            windows = top_windows()
+        except Exception:
+            windows = []
+        out, seen = [], set()
+        for hwnd, path in windows:
+            pid = ctypes.c_ulong()
+            ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+            if pid.value == os.getpid() or os.path.normcase(path) in seen:
+                continue
+            seen.add(os.path.normcase(path))
+            out.append((path, self._program_name(path)))
+        return out
+
+    def _program_name(self, path: str) -> str:
+        """The Start menu's name for a program when it has one (read for the
+        App picker), else its file name (WhatsApp.Root.exe reads WhatsApp)."""
+        return self._program_entry(path)[0]
+
+    def _program_entry(self, path: str) -> tuple:
+        """(name, the Start menu entry's path or None, settled). Not settled
+        while the Start menu is still being read."""
+        if path not in self._prog_names or (self._apps is not None and not self._prog_names[path][2]):
+            hit = next((a for a in self._apps or [] if apps.runs_from(path, a.path)), None)
+            base = os.path.splitext(os.path.basename(path))[0].split(".")[0]
+            self._prog_names[path] = (hit.name if hit else base[:1].upper() + base[1:],
+                                      hit.path if hit else None, self._apps is not None)
+        return self._prog_names[path]
+
+    def _program_icon(self, path: str):
+        """A program's own icon, or its Start menu entry's (a Store app's
+        program can't be read)."""
+        entry = self._program_entry(path)[1]
+        for source in (path, entry):
+            if not source:
+                continue
+            if source not in self._app_icons:
+                try:
+                    png = apps.icon_of(source, 48)
+                    self._app_icons[source] = (Image.open(io.BytesIO(png)).convert("RGBA")
+                                               .resize((32, 32), Image.LANCZOS) if png else None)
+                except Exception:
+                    self._app_icons[source] = None
+            img = self._app_icons[source]
+            if img is not None:
+                return ctk.CTkImage(light_image=img, dark_image=img, size=(20, 20))
+        if not hasattr(self, "_no_icon"):       # a plain tile keeps the names in line
+            from PIL import ImageDraw
+            blank = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+            ImageDraw.Draw(blank).rounded_rectangle((2, 2, 29, 29), radius=6, fill=LINE)
+            self._no_icon = ctk.CTkImage(light_image=blank, dark_image=blank, size=(20, 20))
+        return self._no_icon
+
+    def _show_program_picker(self, deck_id: Optional[str]):
+        """The programs open now, to make a new deck for (deck_id None) or to
+        add to a deck. A program already on a deck isn't offered."""
+        self._clear_body()
+        self._load_apps()                   # for the Start menu's names
+        b = self._body
+        if deck_id:
+            head = ctk.CTkFrame(b, fg_color="transparent", height=26)
+            head.pack(fill="x", pady=(6, 0))
+            ctk.CTkButton(head, text="‹ Back", width=60, height=26, corner_radius=4, fg_color=FIELD,
+                          hover_color=LINE, text_color=TEXT, font=(UI, 11),
+                          command=lambda: self._show_deck_panel(deck_id)).pack(side="left")
+        ctk.CTkLabel(b, text="New app deck" if deck_id is None else "Add a program",
+                     font=(UI, 20, "bold"), text_color=TEXT, anchor="w").pack(fill="x", pady=(10, 0))
+        ctk.CTkLabel(b, text="Open the app or game, then pick it here.", font=(UI, 11),
+                     text_color=MUTED, anchor="w").pack(fill="x", pady=(2, 10))
+        _caps(b, "Open now").pack(fill="x")
+        holder = ctk.CTkScrollableFrame(b, fg_color="transparent", height=330)
+        holder.pack(fill="both", expand=True, pady=(6, 0))
+        holder._scrollbar.configure(height=330)
+        self._err = ctk.CTkLabel(b, text="", font=(UI, 11), text_color=DANGER, anchor="w",
+                                 wraplength=280, justify="left")
+        self._err.pack(fill="x", pady=(6, 0))
+        shown: list = []
+
+        def pick(path: str, name: str):
+            try:
+                if deck_id is None:
+                    self._edit = self._deck.add_deck(name, path)
+                else:
+                    have = next(d["apps"] for d in self._deck.decks() if d["id"] == deck_id)
+                    self._deck.edit_deck(deck_id, apps=have + [path])
+            except (ValueError, StopIteration) as e:
+                self._error(str(e) or "That deck has been deleted")
+                return
+            self._show_deck_panel(self._edit if deck_id is None else deck_id)
+            self._draw()
+
+        def fill():
+            if not holder.winfo_exists():
+                return
+            taken = [a for d in self._deck.decks() for a in d["apps"]]
+            from .deck import same_program
+            progs = [(p, n) for p, n in self._open_programs()
+                     if not any(same_program(p, t) for t in taken)]
+            if [p for p, _ in progs] != shown or any(
+                    self._apps is not None and not self._prog_names.get(p, (0, 0, False))[2]
+                    for p, _ in progs):
+                shown[:] = [p for p, _ in progs]
+                for w in holder.winfo_children():
+                    w.destroy()
+                for p, n in progs:
+                    ctk.CTkButton(holder, text=f"  {self._program_name(p)}", image=self._program_icon(p),
+                                  anchor="w", height=34, corner_radius=4, fg_color=FIELD,
+                                  hover_color=LINE, text_color=TEXT, font=(UI, 12),
+                                  command=lambda p=p: pick(p, self._program_name(p))
+                                  ).pack(fill="x", pady=(0, 4))
+                if not progs:
+                    ctk.CTkLabel(holder, text="Nothing else is open", font=(MONO, 10),
+                                 text_color=MUTED, anchor="w").pack(fill="x")
+            self.after(2000, fill)          # a program opened meanwhile shows up
+        fill()
 
     # ── Panel: the selected slot ──────────────────────────────────────────────
 
@@ -570,7 +855,7 @@ class AppWindow(ctk.CTk):
             self._label_after = None
             text = entry.get().strip()
             if text and text != key["label"]:
-                self._deck.put(slot, {**key, "label": text})
+                self._deck.put(slot, {**key, "label": text}, deck=self._edit)
                 self._draw()
 
         def later(_e=None):
@@ -874,8 +1159,11 @@ class AppWindow(ctk.CTk):
                 listed = self._apps or []
 
             def done():
+                unnamed = self._apps is None
                 self._apps, self._apps_when, self._apps_loading = listed, time.time(), False
                 self._draw_picker()
+                if unnamed and self._deck_panel_for:
+                    self._show_deck_panel(self._deck_panel_for)
             self._on_tk(done)
         threading.Thread(target=work, daemon=True).start()
 
@@ -1209,7 +1497,7 @@ class AppWindow(ctk.CTk):
     def phone_pressed(self, phone: dict, msg: dict, result: dict):
         """A phone used a key: its cursor moves there and the key flashes."""
         t = msg.get("type")
-        slots = self._deck.slots()
+        slots = self._slots()
         ids = [k["id"] if k else None for k in slots]
 
         def slot_of(pred):
@@ -1247,13 +1535,13 @@ class AppWindow(ctk.CTk):
         if self._live_busy or not self.winfo_viewable():
             return
         if not any(k and (k["kind"] == "live" or k.get("action") == "sound_out")
-                   for k in self._deck.slots()):
+                   for k in self._slots()):
             return
         self._live_busy = True
 
         def work():
             try:
-                now = self._keys.readings()
+                now = self._keys.readings(self._edit)
             except Exception as e:
                 print(f"[Dacx] {e!r}")
                 now = self._live
@@ -1267,7 +1555,11 @@ class AppWindow(ctk.CTk):
         threading.Thread(target=work, daemon=True, name="dacx-live").start()
 
     def _tick(self):
-        """Once a second: a phone in the other orientation is a new grid."""
+        """Once a second: a phone in the other orientation is a new grid, and
+        the dot on the deck tabs moves to the deck the phones now show."""
+        if self._deck.active != self._shown_seen:
+            self._shown_seen = self._deck.active
+            self._draw()
         if self._deck.phone_grid != self._grid:
             self._grid = self._deck.phone_grid
             # The selected slot's row and column moved with the grid.

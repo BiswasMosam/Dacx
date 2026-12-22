@@ -63,7 +63,7 @@ The keys live on the PC, in `%APPDATA%\Dacx\deck.json`, and are edited in the PC
 `cols` and `rows` are the grid the phone lays the keys out in, so the PC window can show the same one. `rev` is the deck the phone already has: if nothing changed, the reply is `{"rev": "3f9a1c0b2d4e"}` alone. Otherwise:
 
 ```json
-{"rev": "8b20e7aa915c", "slots": [
+{"rev": "8b20e7aa915c", "deck": {"id": "main", "name": "Main"}, "slots": [
   {"id": "media", "kind": "page", "page": "media", "label": "Media", "color": "orange"},
   {"id": "a41f09c2", "kind": "app", "label": "Chrome", "color": "plain", "icon": "5e0c8d1f7a2b", "missing": false},
   null,
@@ -74,6 +74,10 @@ The keys live on the PC, in `%APPDATA%\Dacx\deck.json`, and are edited in the PC
 ```
 
 Slots are in reading order and `null` is an empty slot. `color` is a sticky-note colour (`plain`, `orange`, `yellow`, `green`, `pink`, `blue`; a PC from before 0.2.2 may still say `violet`, which the phone draws orange). `icon` is a token for caching an app's icon, which comes from `{"type": "deck", "action": "icon", "keyId": "a41f09c2"}` as `{"png": "<base64>"}`, or `null` when the program has none to read. `missing` means the app isn't where its key says.
+
+### A deck per app
+
+Besides the main deck, the PC can keep a deck for an app or a game. While one of its programs is in front on the PC (two reads in a row, 0.3 s apart), `deck get` answers with that deck, and any other program brings the main deck back. Dacx's own window and Windows itself (the desktop, the taskbar, Start, Alt+Tab) leave the deck as it is. Each change is sent as `deck_changed`, as after an edit, so a phone that only knows `deck get` follows the decks too. `deck` names the deck being sent (`id` is `main` for the main deck); a PC from before app decks leaves it out. A press is looked up on every deck, so a key pressed just as the deck changes still does what its face said. Live readings are for the deck being sent.
 
 A live key's face is a reading from the PC. The phone asks for every reading on its deck in one message, every two seconds while the deck is on screen and has a live key or a Sound output key:
 

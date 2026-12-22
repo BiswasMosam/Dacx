@@ -55,6 +55,9 @@ if sys.platform == "win32":
     _u32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
     _u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
     _u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    _u32.GetForegroundWindow.restype = wt.HWND
+    _u32.GetAncestor.argtypes = [wt.HWND, wt.UINT]
+    _u32.GetAncestor.restype = wt.HWND
     _k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
     _k32.OpenProcess.restype = wt.HANDLE
     _k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
@@ -124,6 +127,39 @@ def top_windows() -> list:
 
     _u32.EnumWindows(_ENUM(visit), 0)
     return found
+
+
+# Windows' own surfaces: while one is in front, the deck in front stays
+# (ADR 0032). Alt+Tab, the Start menu and search pass through them at every switch.
+_SHELL_PROGRAMS = {"startmenuexperiencehost.exe", "searchhost.exe", "searchapp.exe",
+                   "shellexperiencehost.exe", "lockapp.exe", "textinputhost.exe"}
+
+
+def front_program() -> Optional[str]:
+    """The program of the window in front, or None while that is Dacx
+    itself, the desktop, the taskbar or another part of Windows: then the
+    phones keep the deck they have."""
+    hwnd = _u32.GetForegroundWindow()
+    if not hwnd:
+        return None
+    hwnd = _u32.GetAncestor(hwnd, 3) or hwnd          # GA_ROOTOWNER: a dialog's app
+    cls = ctypes.create_unicode_buffer(64)
+    _u32.GetClassNameW(hwnd, cls, 64)
+    if cls.value in _SHELL_CLASSES:
+        return None
+    pid = wt.DWORD()
+    _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if pid.value == os.getpid():
+        return None
+    path = _process_path(pid.value)
+    base = os.path.basename(path or "").lower()
+    if base == "applicationframehost.exe":
+        path = _hosted_app(hwnd, pid.value)
+        base = os.path.basename(path or "").lower()
+    # explorer.exe is File Explorer only in its own windows; otherwise it is Alt+Tab or the shell.
+    if not path or base in _SHELL_PROGRAMS or (base == "explorer.exe" and cls.value != "CabinetWClass"):
+        return None
+    return path
 
 
 def _hosted_app(frame, host_pid: int) -> Optional[str]:
@@ -295,11 +331,12 @@ class Keys:
             return {"live": self.readings()}
         raise ValueError(f"Unknown deck action: {a}")
 
-    def readings(self) -> dict:
-        """What each live key and each Sound output key shows now, by key id.
-        The phone asks every two seconds while the deck is on its screen."""
+    def readings(self, deck: Optional[str] = None) -> dict:
+        """What each live key and each Sound output key shows now, by key id:
+        on the deck the phones are shown, or on the deck named (the PC
+        window's). The phone asks every two seconds while the deck is on its screen."""
         out = {}
-        for k in self._deck.slots():
+        for k in (self._deck.shown() if deck is None else self._deck.slots(deck)):
             if k and k["kind"] == "live":
                 out[k["id"]] = self.live.read(k["reading"])
             elif k and k["kind"] == "pc" and k["action"] == "sound_out":

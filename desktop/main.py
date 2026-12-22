@@ -19,6 +19,7 @@ from dacx.spotify_ctrl import SpotifyCtrl
 from dacx.media_ctrl import MediaCtrl
 from dacx.deck import Deck
 from dacx.keys import Keys
+from dacx.follow import Follow
 from dacx.pairing import Pairing
 from dacx.router import Router
 
@@ -72,6 +73,9 @@ def main():
 
     server, actions, spotify, deck, keys = build(USER_DATA, PORT)
     server.start_background()
+    # A deck per app: the window in front picks the deck the phones show.
+    follow = Follow(deck)
+    follow.start()
 
     root = AppWindow(server, actions, spotify, deck, keys, start_hidden="--tray" in sys.argv[1:])
 
@@ -109,6 +113,7 @@ def main():
         # The tray's thread would keep the process alive.
         if icon:
             icon.stop()
+        follow.stop()
         server.stop()
     root.destroy()
 

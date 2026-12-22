@@ -62,6 +62,7 @@ def _install():
         # Reading the windows changes nothing, but a test that read the real
         # ones would pass or fail with whatever is open on this PC.
         mock.patch.object(keys, "top_windows", _trap("looked at the PC's windows")),
+        mock.patch.object(keys, "front_program", _trap("looked at the window in front")),
         # The Start menu's apps and their icons: read-only, but what this PC
         # has installed must not decide a test.
         mock.patch.object(actions, "_list_outputs", _trap("read the sound outputs")),
@@ -124,6 +125,9 @@ def _install():
         t.start()   # for the life of the test run, never stopped
 
 
+# The real functions a trap replaces, for the tests that drive them on a fake
+# Windows of their own (test_decks.FrontProgram).
+_real = {"front_program": keys.front_program}
 _install()
 
 

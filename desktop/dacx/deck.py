@@ -1,7 +1,11 @@
 """
-The deck: one list of keys, kept on the PC in deck.json. It took over
+The deck: lists of keys, kept on the PC in deck.json. It took over
 apps.json on 23 Dec 2026, and an apps.json left by an older Dacx becomes the
 first deck's app keys.
+
+Beside the main deck, each app deck follows one or more programs (ADR 0032):
+while one of them is in front, the phones are shown that deck (follow.py).
+The main deck stays in "slots", where an older Dacx reads it.
 
 The phone draws what the PC sends and, when a key is pressed, sends back only
 that key's id. A path or a key combination never comes from the phone, so
@@ -36,6 +40,9 @@ MAX_WAIT_MS = 6000
 # Sticky-note colours (docs/standards: the canvas look). "plain" is the dark key.
 COLORS = ("plain", "orange", "yellow", "pink", "green", "blue")
 MAX_SLOTS = 60
+MAIN = "main"            # the main deck's id
+MAX_DECKS = 8            # app decks, besides the main one
+MAX_DECK_APPS = 8        # programs one deck follows
 
 MODIFIERS = {0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt", 0x5B: "Win",
              0xA0: "Shift", 0xA1: "Shift", 0xA2: "Ctrl", 0xA3: "Ctrl",
@@ -209,7 +216,9 @@ class Deck:
     def __init__(self, user_data: Optional[str]):
         self._path = os.path.join(user_data, "deck.json") if user_data else None
         self._lock = threading.Lock()
-        self._slots = self._load(user_data)
+        self._slots, self._decks = self._load(user_data)
+        # The deck the phones are shown: the main one, or an app deck's id.
+        self.active = MAIN
         # The grid of the phone that last asked, so the PC window can show
         # the deck as that phone lays it out.
         self.phone_grid: tuple[int, int] = (6, 3)
@@ -217,11 +226,12 @@ class Deck:
 
     # ── Keeping it ────────────────────────────────────────────────────────────
 
-    def _load(self, user_data: Optional[str]) -> list:
+    def _load(self, user_data: Optional[str]) -> tuple:
         if self._path:
             try:
                 with open(self._path, encoding="utf-8") as f:
-                    return self._clean_slots(json.load(f).get("slots"))
+                    data = json.load(f)
+                return self._clean_all(data.get("slots"), data.get("decks") or [])
             except FileNotFoundError:
                 pass
             except (ValueError, AttributeError, OSError) as e:
@@ -238,71 +248,167 @@ class Deck:
                     apps = [a for a in json.load(f) if isinstance(a, dict) and a.get("path")]
             except (OSError, ValueError, TypeError):
                 apps = None
-        slots = self._clean_slots(starting_deck(apps))
-        self._save(slots)
-        return slots
+        slots = self._clean_slots(starting_deck(apps), set())
+        self._save(slots, [])
+        return slots, []
+
+    @classmethod
+    def _clean_all(cls, slots, decks) -> tuple:
+        """The main deck and the app decks, with every key id used once
+        across all of them (a press is looked up in every deck)."""
+        if not isinstance(decks, list):
+            raise ValueError("decks must be a list")
+        seen: set = set()
+        main = cls._clean_slots(slots, seen)
+        out, ids = [], {MAIN}
+        for d in decks[:MAX_DECKS]:
+            meta = clean_deck(d)
+            while meta["id"] in ids:
+                meta["id"] = _new_id()
+            ids.add(meta["id"])
+            meta["slots"] = cls._clean_slots(d.get("slots") or [], seen)
+            out.append(meta)
+        return main, out
 
     @staticmethod
-    def _clean_slots(slots) -> list:
+    def _clean_slots(slots, seen: set) -> list:
+        """seen: the ids other decks use; this deck's are added to it. A
+        Media or Spotify key may sit on every deck, but on each only once."""
         if not isinstance(slots, list):
             raise ValueError("slots must be a list")
-        out, seen = [], set()
+        out, pages = [], set()
         for s in slots[:MAX_SLOTS]:
             if s is None:
                 out.append(None)
                 continue
             k = clean_key(s)
-            while k["id"] in seen:
-                if k["kind"] == "page":      # a second Media key: drop it
+            if k["kind"] == "page":
+                if k["id"] in pages:         # a second Media key: drop it
                     k = None
-                    break
-                k["id"] = _new_id()
-            if k:
+                else:
+                    pages.add(k["id"])
+            else:
+                while k["id"] in seen:
+                    k["id"] = _new_id()
                 seen.add(k["id"])
             out.append(k)
         while out and out[-1] is None:
             out.pop()
         return out
 
-    def _save(self, slots: list):
+    def _save(self, slots: list, decks: list):
         if not self._path:
             return
         tmp = self._path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"v": 1, "slots": slots}, f, indent=2)
+            json.dump({"v": 1, "slots": slots, "decks": decks}, f, indent=2)
         os.replace(tmp, self._path)
 
-    # ── Reading ───────────────────────────────────────────────────────────────
-
-    def slots(self) -> list:
-        with self._lock:
-            return copy.deepcopy(self._slots)
-
-    def key(self, key_id) -> Optional[dict]:
-        with self._lock:
-            k = next((k for k in self._slots if k and k["id"] == key_id), None)
-            return copy.deepcopy(k)
-
-    def public(self) -> dict:
-        slots = [public_key(k) if k else None for k in self.slots()]
-        rev = hashlib.sha1(json.dumps(slots, sort_keys=True).encode()).hexdigest()[:12]
-        return {"rev": rev, "slots": slots}
-
-    # ── Changing ──────────────────────────────────────────────────────────────
-
-    def set_slots(self, slots: list):
-        clean = self._clean_slots(slots)
-        with self._lock:
-            self._slots = clean
-            self._save(clean)
+    def _changed(self):
         if self.on_changed:
             self.on_changed()
 
-    def put(self, index: int, key: Optional[dict]) -> Optional[dict]:
+    # ── Reading ───────────────────────────────────────────────────────────────
+
+    def _slots_of(self, deck: str) -> list:
+        """Under the lock. ValueError for a deck that has gone."""
+        if deck == MAIN:
+            return self._slots
+        for d in self._decks:
+            if d["id"] == deck:
+                return d["slots"]
+        raise ValueError("That deck has been deleted")
+
+    def slots(self, deck: str = MAIN) -> list:
+        with self._lock:
+            return copy.deepcopy(self._slots_of(deck))
+
+    def shown(self) -> list:
+        """The slots of the deck the phones are shown."""
+        with self._lock:
+            try:
+                return copy.deepcopy(self._slots_of(self.active))
+            except ValueError:
+                return copy.deepcopy(self._slots)
+
+    def key(self, key_id) -> Optional[dict]:
+        """A key from any deck, the one shown first: a key pressed as the deck
+        changes still does what its face said."""
+        with self._lock:
+            shown = self._shown_unlocked()
+            for slots in [shown, self._slots] + [d["slots"] for d in self._decks]:
+                k = next((k for k in slots if k and k["id"] == key_id), None)
+                if k:
+                    return copy.deepcopy(k)
+            return None
+
+    def _shown_unlocked(self) -> list:
+        try:
+            return self._slots_of(self.active)
+        except ValueError:
+            return self._slots
+
+    def decks(self) -> list:
+        """Each deck's id, name and the programs it follows, main first."""
+        with self._lock:
+            return [{"id": MAIN, "name": "Main", "apps": []}] + [
+                {"id": d["id"], "name": d["name"], "apps": list(d["apps"])} for d in self._decks]
+
+    def has_app_decks(self) -> bool:
+        return bool(self._decks)
+
+    def public(self) -> dict:
+        with self._lock:
+            name = next((d["name"] for d in self._decks if d["id"] == self.active), None)
+            deck = {"id": self.active if name else MAIN, "name": name or "Main"}
+        slots = [public_key(k) if k else None for k in self.shown()]
+        rev = hashlib.sha1(json.dumps([deck, slots], sort_keys=True).encode()).hexdigest()[:12]
+        return {"rev": rev, "deck": deck, "slots": slots}
+
+    # ── Which deck the phones are shown ───────────────────────────────────────
+
+    def deck_for(self, program: str) -> str:
+        """The first app deck that follows this program, or the main one."""
+        with self._lock:
+            for d in self._decks:
+                if any(same_program(program, a) for a in d["apps"]):
+                    return d["id"]
+        return MAIN
+
+    def show(self, deck: str):
+        """Shows the phones this deck; they are told only if it changed."""
+        with self._lock:
+            if deck != MAIN and not any(d["id"] == deck for d in self._decks):
+                deck = MAIN
+            if deck == self.active:
+                return
+            self.active = deck
+        self._changed()
+
+    # ── Changing ──────────────────────────────────────────────────────────────
+
+    def set_slots(self, slots: list, deck: str = MAIN):
+        with self._lock:
+            target = self._slots_of(deck)
+            others: set = set()
+            for s in [self._slots] + [d["slots"] for d in self._decks]:
+                if s is not target:
+                    others.update(k["id"] for k in s if k and k["kind"] != "page")
+            clean = self._clean_slots(slots, others)
+            if deck == MAIN:
+                self._slots = clean
+            else:
+                next(d for d in self._decks if d["id"] == deck)["slots"] = clean
+            self._save(self._slots, self._decks)
+            shown = deck == self.active
+        if shown:
+            self._changed()
+
+    def put(self, index: int, key: Optional[dict], deck: str = MAIN) -> Optional[dict]:
         """Puts a key in slot index (None empties it) and returns it as kept."""
         if not 0 <= index < MAX_SLOTS:
             raise ValueError("No such slot")
-        slots = self.slots()
+        slots = self.slots(deck)
         slots += [None] * (index + 1 - len(slots))
         slots[index] = clean_key(key) if key else None
         if key:
@@ -310,15 +416,82 @@ class Deck:
             others = [s for i, s in enumerate(slots) if s and i != index]
             if slots[index]["kind"] == "page" and any(s["id"] == slots[index]["id"] for s in others):
                 raise ValueError(f"{PAGES[slots[index]['page']]} is already on the deck")
-        self.set_slots(slots)
-        return self.slots()[index] if index < len(self.slots()) else None
+        self.set_slots(slots, deck)
+        kept = self.slots(deck)
+        return kept[index] if index < len(kept) else None
 
-    def move(self, src: int, dst: int):
+    def move(self, src: int, dst: int, deck: str = MAIN):
         """Drag a key from one slot to another; the two swap."""
-        slots = self.slots()
+        slots = self.slots(deck)
         n = max(src, dst) + 1
         if not (0 <= src < MAX_SLOTS and 0 <= dst < MAX_SLOTS):
             raise ValueError("No such slot")
         slots += [None] * (n - len(slots))
         slots[src], slots[dst] = slots[dst], slots[src]
-        self.set_slots(slots)
+        self.set_slots(slots, deck)
+
+    def add_deck(self, name: str, program: str) -> str:
+        """A new, empty deck that follows one program. Returns its id."""
+        with self._lock:
+            if len(self._decks) >= MAX_DECKS:
+                raise ValueError(f"Dacx keeps up to {MAX_DECKS} app decks")
+            taken = next((d for d in self._decks
+                          if any(same_program(program, a) for a in d["apps"])), None)
+            if taken:
+                raise ValueError(f"{taken['name']} already follows that program")
+            meta = clean_deck({"id": None, "name": name, "apps": [program]})
+            meta["slots"] = []
+            self._decks.append(meta)
+            self._save(self._slots, self._decks)
+            return meta["id"]
+
+    def edit_deck(self, deck: str, name: Optional[str] = None, apps: Optional[list] = None):
+        """Renames a deck, or changes the programs it follows."""
+        with self._lock:
+            d = next((d for d in self._decks if d["id"] == deck), None)
+            if d is None:
+                raise ValueError("That deck has been deleted")
+            for other in self._decks:
+                if other is not d and apps and any(
+                        same_program(p, a) for p in apps for a in other["apps"]):
+                    raise ValueError(f"{other['name']} already follows that program")
+            meta = clean_deck({"id": d["id"], "name": d["name"] if name is None else name,
+                               "apps": d["apps"] if apps is None else apps})
+            d.update(meta)
+            self._save(self._slots, self._decks)
+            shown = deck == self.active and name is not None
+        if shown:
+            self._changed()             # the phone shows the deck's name
+
+    def remove_deck(self, deck: str):
+        with self._lock:
+            self._decks = [d for d in self._decks if d["id"] != deck]
+            self._save(self._slots, self._decks)
+            was_shown = deck == self.active
+            if was_shown:
+                self.active = MAIN
+        if was_shown:
+            self._changed()
+
+
+def clean_deck(d) -> dict:
+    """An app deck's id, name and programs, as they may be kept."""
+    if not isinstance(d, dict):
+        raise ValueError("A deck must be an object")
+    deck_id = d.get("id")
+    if not (isinstance(deck_id, str) and _ID.match(deck_id)) or deck_id == MAIN:
+        deck_id = _new_id()
+    apps = d.get("apps")
+    if (not isinstance(apps, list) or not 1 <= len(apps) <= MAX_DECK_APPS
+            or not all(isinstance(a, str) and 0 < len(a.strip()) < 500 for a in apps)):
+        raise ValueError(f"A deck follows 1 to {MAX_DECK_APPS} programs")
+    apps = list(dict.fromkeys(a.strip() for a in apps))
+    name = str(d.get("name") or "").strip()[:24] or os.path.splitext(os.path.basename(apps[0]))[0][:24]
+    return {"id": deck_id, "name": name or "App", "apps": apps}
+
+
+def same_program(running: str, wanted: str) -> bool:
+    """A program on a deck's list, by its path or, as for app keys, its file
+    name: a Store app's folder changes with each update."""
+    return (os.path.normcase(running) == os.path.normcase(wanted)
+            or os.path.basename(running).lower() == os.path.basename(wanted).lower())

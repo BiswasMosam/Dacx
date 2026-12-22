@@ -98,9 +98,12 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
 
   Future<void> _fetch() async {
     if (!_link.online) return;
+    final was = _store.deck.deckId;
     final changed = await _store.refresh(cols: _grid.cols, rows: _grid.rows);
     if (changed && mounted) {
       setState(() {});
+      // The PC moved to another app's deck: its name, for a moment.
+      if (_store.deck.deckId != was) _say(_store.deck.deckName.toUpperCase(), seconds: 2);
       unawaited(_livePoll.now()); // a new live key reads at once, not in two seconds
     }
     final slots = _store.deck.slots;
@@ -162,10 +165,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     });
   }
 
-  void _say(String text) {
+  void _say(String text, {int seconds = 4}) {
     _unnote?.cancel();
     setState(() => _note = text);
-    _unnote = Timer(const Duration(seconds: 4), () {
+    _unnote = Timer(Duration(seconds: seconds), () {
       if (mounted) setState(() => _note = null);
     });
   }

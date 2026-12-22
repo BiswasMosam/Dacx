@@ -89,18 +89,27 @@ class LiveReading {
 }
 
 /// The deck: keys in reading order, null for an empty slot. The phone lays
-/// them out in whatever grid fits its screen.
+/// them out in whatever grid fits its screen. A PC with app decks (Dacx 0.4)
+/// sends the deck of the program in front, and names it.
 class DeckLayout {
-  const DeckLayout(this.rev, this.slots);
+  const DeckLayout(this.rev, this.slots, {this.deckId = 'main', this.deckName = 'Main'});
 
   final String rev;
   final List<KeySpec?> slots;
+  final String deckId;
+  final String deckName;
 
   static const empty = DeckLayout('', []);
 
   static DeckLayout? fromJson(Object? raw) {
     if (raw is! Map || raw['rev'] is! String || raw['slots'] is! List) return null;
-    return DeckLayout(raw['rev'] as String, [for (final s in raw['slots'] as List) KeySpec.fromJson(s)]);
+    final d = raw['deck'] is Map ? raw['deck'] as Map : const {};
+    return DeckLayout(
+      raw['rev'] as String,
+      [for (final s in raw['slots'] as List) KeySpec.fromJson(s)],
+      deckId: d['id'] is String ? d['id'] as String : 'main',
+      deckName: d['name'] is String ? d['name'] as String : 'Main',
+    );
   }
 
   bool get hasBrightness => slots.any((k) => k?.kind == 'brightness');
@@ -143,7 +152,7 @@ class DeckStore {
     deck = next;
     _raw
       ..clear()
-      ..addAll({'rev': r['rev'], 'slots': r['slots']});
+      ..addAll({'rev': r['rev'], 'slots': r['slots'], if (r['deck'] != null) 'deck': r['deck']});
     final p = await SharedPreferences.getInstance();
     await p.setString('deck', jsonEncode(_raw));
     // Icons of keys no longer on the deck go.
