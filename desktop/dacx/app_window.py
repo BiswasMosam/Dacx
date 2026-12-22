@@ -267,6 +267,7 @@ class AppWindow(ctk.CTk):
         self.bind("<Escape>", self._on_escape)
         self.bind("<KeyPress>", self._on_key_down, add="+")
         self.bind("<KeyRelease>", self._on_key_up, add="+")
+        self.protocol("WM_DELETE_WINDOW", self._on_windows_close)
 
     def _clear_body(self):
         self._save_typing()
@@ -1618,6 +1619,15 @@ class AppWindow(ctk.CTk):
             self.withdraw()      # the tray icon brings it back
         else:
             self._minimize()     # no tray icon: the taskbar button does
+
+    def _on_windows_close(self):
+        """Close window, on the taskbar. Until 22 Dec 2026 it ended Dacx, and
+        the phone lost its deck with it. Without a tray icon it still does:
+        Dacx has no other way out then."""
+        if self.close_to_tray:
+            self.withdraw()
+        else:
+            self.quit()
 
     # ── From the tray ─────────────────────────────────────────────────────────
 

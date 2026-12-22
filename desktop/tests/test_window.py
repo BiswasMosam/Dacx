@@ -4,9 +4,11 @@ desktop that is never shown (tests/__init__.py). What a person does with the
 mouse and the keyboard is done to its own buttons, fields and canvas.
 """
 
+import ctypes
 import json
 import os
 import time
+from ctypes import wintypes
 from unittest import mock
 
 import customtkinter as ctk
@@ -19,6 +21,11 @@ from tests.phone import PhoneTest
 CTRL, SHIFT, ALT = 0x11, 0x10, 0x12
 HADES = r"C:\Games\Hades\Hades.exe"
 CELESTE = r"C:\Games\Celeste\Celeste.exe"
+
+# FakePc stands in for some of ctypes.windll.user32; this one is Windows' own.
+_user32 = ctypes.WinDLL("user32")
+_user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+WM_CLOSE = 0x0010
 
 # A window's Tcl interpreter has to be freed on the thread that made it, or
 # Tcl ends the process. One of Dacx's own threads may be the last to let go of
@@ -270,3 +277,27 @@ class RecordingKeys(WindowTest):
         self.click(0)
         self.press("Delete")
         self.assertEqual(self.deck.slots(), [])
+
+
+class ClosingIt(WindowTest):
+    """Close window on the taskbar comes from Windows, not from the window's own
+    ✕. Until 22 Dec 2026 it ended Dacx, and the phone lost its deck."""
+
+    def windows_closes_it(self) -> bool:
+        """Whether the window ran on after it."""
+        _user32.PostMessageW(self.win._hwnd(), WM_CLOSE, 0, 0)
+        before = time.monotonic()
+        self.live(0.5)
+        return time.monotonic() - before > 0.45
+
+    def test_with_a_tray_icon_it_hides_there(self):
+        self.win.close_to_tray = True
+        ws = self.pair()
+        self.assertTrue(self.windows_closes_it())
+        self.assertEqual(self.win.state(), "withdrawn")
+        self.assertIn("slots", self.ask(ws, "deck", action="get"))
+
+    def test_without_one_it_ends_dacx_the_only_way_out(self):
+        self.win.close_to_tray = False
+        self.assertFalse(self.windows_closes_it())
+        self.assertTrue(self.win.winfo_exists())        # main.py puts it away in order
