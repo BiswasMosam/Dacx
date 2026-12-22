@@ -1489,8 +1489,9 @@ class AppWindow(ctk.CTk):
         _caps(b, "This PC").pack(fill="x", pady=(6, 0))
         ctk.CTkLabel(b, text=socket.gethostname(), font=(UI, 20, "bold"), text_color=TEXT,
                      anchor="w").pack(fill="x", pady=(6, 0))
-        ctk.CTkLabel(b, text=f"{info['ip']} : {info['port']}", font=(MONO, 11), text_color=MUTED,
-                     anchor="w").pack(fill="x")
+        self._address = ctk.CTkLabel(b, text="", font=(MONO, 11), text_color=MUTED, anchor="w")
+        self._address.pack(fill="x")
+        self._show_address(info)
 
         _caps(b, "Pairing code").pack(fill="x", pady=(18, 0))
         self._code_lbl = ctk.CTkLabel(b, text=self._fmt_code(info["code"]), font=(DISPLAY, 52),
@@ -1523,6 +1524,10 @@ class AppWindow(ctk.CTk):
         self._sp_btn.pack(side="right")
         self._update_spotify_ui(getattr(self, "_sp_status", None))
 
+    def _show_address(self, info: dict):
+        self._shown_ip = info["ip"]
+        self._address.configure(text=f"{info['ip']} : {info['port']}")
+
     @staticmethod
     def _fmt_code(code: str) -> str:
         return f"{code[:3]} {code[3:]}"
@@ -1532,6 +1537,7 @@ class AppWindow(ctk.CTk):
         one, so the code and QR on screen are redrawn when it changes."""
         if getattr(self, "_code_lbl", None) and self._code_lbl.winfo_exists():
             info = self._server.get_info()
+            self._show_address(info)
             self._code_lbl.configure(text=self._fmt_code(info["code"]))
             threading.Thread(target=self._render_qr, args=(info,), daemon=True).start()
         self._refresh_devices()
@@ -1694,8 +1700,10 @@ class AppWindow(ctk.CTk):
         threading.Thread(target=work, daemon=True, name="dacx-live").start()
 
     def _tick(self):
-        """Once a second: a phone in the other orientation is a new grid, and
-        the dot on the deck tabs moves to the deck the phones now show."""
+        """Once a second: a phone in the other orientation is a new grid, the
+        dot on the deck tabs moves to the deck the phones now show, and the
+        address and QR code follow the WiFi, which is often not up yet when
+        Dacx starts with Windows."""
         if self._deck.active != self._shown_seen:
             self._shown_seen = self._deck.active
             self._draw()
@@ -1705,6 +1713,9 @@ class AppWindow(ctk.CTk):
             if self._sel is not None and not self._recording:
                 self._show_slot_panel(self._sel)
             self._draw()
+        if (self._address.winfo_exists() and self.winfo_viewable()
+                and self._server.get_info()["ip"] != self._shown_ip):
+            self.show_pairing_code()
         self.after(1000, self._tick)
 
     # ── Window close → tray ───────────────────────────────────────────────────

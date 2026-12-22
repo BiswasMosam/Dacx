@@ -18,6 +18,7 @@ import dacx.app_window as app_window
 import dacx.apps as apps
 from dacx import keyface as kf
 from dacx.app_window import AppWindow
+from dacx.ws_server import WsServer
 from tests.phone import PhoneTest
 
 CTRL, SHIFT, ALT = 0x11, 0x10, 0x12
@@ -439,3 +440,23 @@ class OnASmallScreen(WhereItOpens):
         self.assertGreater(h, 700)              # no smaller than it has to be
         self.click(17)
         self.assertEqual(self.win._sel, 17)
+
+
+class StartedBeforeTheWifi(WindowTest):
+    """Dacx starts with Windows, often before the WiFi is up. The address and
+    the QR code it had then led a phone nowhere until the panel was opened again."""
+    address = "127.0.0.1"
+
+    def setUp(self):
+        self.enterContext(mock.patch.object(WsServer, "_local_ip", lambda server: self.address))
+        self.qr = self.enterContext(mock.patch.object(app_window.qrcode, "make", wraps=app_window.qrcode.make))
+        super().setUp()
+
+    def test_the_window_shows_the_address_the_pc_has_now(self):
+        def shown():
+            return any(w.cget("text").startswith(f"{self.address} :") for w in self.all(ctk.CTkLabel))
+        self.assertTrue(shown())
+        self.address = "192.168.1.20"
+        self.until(shown, "the window kept the old address")
+        self.until(lambda: self.qr.call_args.args[0].startswith("dacx://192.168.1.20:"),
+                   "the QR code kept the old address")
