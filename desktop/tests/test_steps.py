@@ -5,6 +5,7 @@ order, each an app, a PC action, a shortcut or a wait.
 
 import json
 import os
+import threading
 
 from dacx.deck import clean_key
 from tests import DacxTest
@@ -70,6 +71,47 @@ class StepsKey(PhoneTest):
         # Once it is done, it runs again.
         self.pc.on_wait = None
         self.assertEqual(self.ask(ws, "press", keyId="meet")["ran"], "meet")
+
+    def test_a_double_tap_on_the_phone_runs_it_once(self):
+        # Until 22 Dec 2026 a phone's second press waited its turn behind the
+        # first, so it was never refused: it ran every step again.
+        waiting, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+
+        def wait():
+            waiting.set()
+            go_on.wait(5)
+        self.pc.on_wait = wait
+        ws = self.pair()
+        ws.send(json.dumps({"type": "press", "keyId": "meet", "id": 1}))
+        self.assertTrue(waiting.wait(5))
+        ws.send(json.dumps({"type": "press", "keyId": "meet", "id": 2}))
+        refused = json.loads(ws.recv(timeout=3))
+        self.assertEqual((refused["id"], refused["type"], refused["message"]),
+                         (2, "error", "Steps is still running"))
+        go_on.set()
+        ran = json.loads(ws.recv(timeout=5))
+        self.assertEqual((ran["id"], ran["ran"]), (1, "meet"))
+        self.assertEqual(self.pc.locked, 1)
+
+    def test_other_keys_answer_while_it_waits(self):
+        waiting, go_on = threading.Event(), threading.Event()
+        self.addCleanup(go_on.set)
+
+        def wait():
+            waiting.set()
+            go_on.wait(5)
+        self.pc.on_wait = wait
+        ws = self.pair()
+        ws.send(json.dumps({"type": "press", "keyId": "meet", "id": 1}))
+        self.assertTrue(waiting.wait(5))
+        for id_, msg in ((2, {"type": "volume", "action": "set", "value": 10}),
+                         (3, {"type": "press", "keyId": "broken"})):
+            ws.send(json.dumps({**msg, "id": id_}))
+            self.assertEqual(json.loads(ws.recv(timeout=3))["id"], id_)
+        self.assertEqual(self.pc.volume, 10)
+        go_on.set()
+        self.assertEqual(json.loads(ws.recv(timeout=5))["ran"], "meet")
 
     def test_the_phone_is_told_how_many_steps_and_nothing_to_run(self):
         ws = self.pair()

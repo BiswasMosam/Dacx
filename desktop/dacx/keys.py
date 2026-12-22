@@ -77,6 +77,7 @@ if sys.platform == "win32":
     _g32.DeleteObject.argtypes = [wt.HANDLE]
 
 _pause = time.sleep        # a Steps key's wait; the tests record it instead
+_typing = threading.Lock()  # one key combination at a time
 
 # The desktop and the taskbar belong to explorer.exe, but they are not the
 # File Explorer window an Explorer key should bring forward.
@@ -208,12 +209,15 @@ def bring_forward(hwnd: int) -> bool:
 
 
 def press_keys(vks: list):
-    """Holds each key down in order, then lets them go in reverse."""
+    """Holds each key down in order, then lets them go in reverse. One
+    combination at a time: a shortcut pressed while a Steps key types its own
+    (or on another phone) would otherwise land inside the other's Ctrl."""
     user32 = ctypes.windll.user32
-    for vk in vks:
-        user32.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED else 0, 0)
-    for vk in reversed(vks):
-        user32.keybd_event(vk, 0, (KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED else 0) | KEYEVENTF_KEYUP, 0)
+    with _typing:
+        for vk in vks:
+            user32.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED else 0, 0)
+        for vk in reversed(vks):
+            user32.keybd_event(vk, 0, (KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED else 0) | KEYEVENTF_KEYUP, 0)
 
 
 def _mic_endpoint():
@@ -384,6 +388,10 @@ class Keys:
         if kind == "steps":
             return self.run_steps(k)
         raise ValueError(f"Unknown kind of key: {kind}")
+
+    def is_steps(self, key_id) -> bool:
+        k = self._deck.key(key_id)
+        return bool(k) and k["kind"] == "steps"
 
     def run_steps(self, k: dict) -> dict:
         """Runs a Steps key's steps in order and stops at the first that

@@ -7,6 +7,7 @@ docs/protocol.md.
 """
 
 import asyncio
+import contextlib
 import json
 import socket
 import threading
@@ -63,6 +64,9 @@ class WsServer:
 
         # Callbacks — set from main.py before start_background()
         self.on_command:    Optional[Callable] = None
+        # The name of the queue a command waits in, or None to start at once
+        # (router.py). Without it a phone's commands run one after another.
+        self.queue_of:      Optional[Callable] = None
         self.on_connect:    Optional[Callable] = None
         self.on_disconnect: Optional[Callable] = None
         # After each command that worked: (the phone, the message, the
@@ -179,12 +183,16 @@ class WsServer:
         ip = ws.remote_address[0] if ws.remote_address else "unknown"
         client_id: Optional[str] = None
         authed = False
+        queues: dict[str, asyncio.Lock] = {}
+        running: set[asyncio.Task] = set()
 
         try:
             async for raw in ws:
                 try:
                     msg = json.loads(raw)
-                except json.JSONDecodeError:
+                    if not isinstance(msg, dict):
+                        raise ValueError("not an object")
+                except ValueError:
                     await ws.send(json.dumps({"type": "error", "message": "bad_json"}))
                     continue
 
@@ -210,21 +218,10 @@ class WsServer:
                     continue
 
                 # ── Authenticated command ─────────────────────────────────
-                # The client's "id" is echoed so it can match replies to requests.
                 if self.on_command:
-                    loop = asyncio.get_running_loop()
-                    req_id = msg.get("id")
-                    try:
-                        result = await loop.run_in_executor(None, self.on_command, msg)
-                        await ws.send(json.dumps({"type": "result", **(result or {}), "id": req_id}))
-                    except Exception as e:
-                        await ws.send(json.dumps({"type": "error", "message": str(e), "id": req_id}))
-                        continue
-                    if self.on_activity:
-                        try:
-                            self.on_activity(dict(info), msg, result or {})
-                        except Exception as e:   # the window's problem, not the phone's
-                            print(f"[Dacx] {e!r}")
+                    task = asyncio.create_task(self._run(ws, msg, info, queues))
+                    running.add(task)
+                    task.add_done_callback(running.discard)
 
         except ConnectionClosed:
             pass
@@ -235,6 +232,38 @@ class WsServer:
                     threading.Thread(
                         target=self.on_disconnect, args=(client_id,), daemon=True
                     ).start()
+            # What still waits for its turn is dropped: the phone has told its
+            # user it lost the PC. A command already at work finishes on its
+            # own thread, and its answer has nowhere to go.
+            left = list(running)
+            for task in left:
+                task.cancel()
+            await asyncio.gather(*left, return_exceptions=True)
+
+    async def _run(self, ws: ServerConnection, msg: dict, info: dict, queues: dict):
+        """One command and its reply. The client's "id" is echoed so it can
+        match replies to requests: they can come back in another order than
+        the commands went, as each kind of command has a queue of its own."""
+        req_id = msg.get("id")
+        try:
+            queue = self.queue_of(msg) if self.queue_of else "all"
+            turn = queues.setdefault(queue, asyncio.Lock()) if queue else contextlib.nullcontext()
+            async with turn:
+                loop = asyncio.get_running_loop()
+                result = await loop.run_in_executor(None, self.on_command, msg) or {}
+            reply = json.dumps({"type": "result", **result, "id": req_id})
+        except Exception as e:
+            result = None
+            reply = json.dumps({"type": "error", "message": str(e), "id": req_id})
+        try:
+            await ws.send(reply)
+        except ConnectionClosed:
+            return
+        if result is not None and self.on_activity:
+            try:
+                self.on_activity(dict(info), msg, result)
+            except Exception as e:   # the window's problem, not the phone's
+                print(f"[Dacx] {e!r}")
 
     # ── Server lifecycle ──────────────────────────────────────────────────────
 

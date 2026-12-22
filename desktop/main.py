@@ -38,7 +38,8 @@ def build(user_data: str, port: int = 9876, host: str = "0.0.0.0"):
     deck    = Deck(user_data)
     server  = WsServer(port, host, Pairing(os.path.join(user_data, "phones.json")))
     keys    = Keys(deck, actions)
-    server.on_command = Router(actions, media, spotify, keys)
+    router  = Router(actions, media, spotify, keys)
+    server.on_command, server.queue_of = router, router.queue_of
     # An edit in the PC window shows on the phones at once, not at their next poll.
     deck.on_changed = lambda: server.broadcast({"type": "deck_changed"})
     return server, actions, spotify, deck, keys

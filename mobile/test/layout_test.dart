@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:dacx/link.dart';
@@ -55,6 +56,9 @@ class FakeLink extends DeckLink {
   /// An app's icon as the PC sends it, or null: a program with none to read.
   String? iconPng;
 
+  /// While set, Spotify's answers wait for it: a slow or missing internet.
+  Completer<void>? spotifyWaits;
+
   /// The deck this PC has now; a test swaps it to edit the deck on the PC.
   Map<String, Object> pcDeck = deck;
 
@@ -67,6 +71,7 @@ class FakeLink extends DeckLink {
   Future<Map<String, dynamic>> send(String type, [Map<String, dynamic> args = const {}]) async {
     calls.add(type == 'press' ? 'press.${args['keyId']}' : '$type.${args['action']}');
     sent.add({'type': type, ...args});
+    if (type == 'spotify' && spotifyWaits != null) await spotifyWaits!.future;
     if (type == 'press' && args['keyId'] == 'gone') {
       throw DeckError("Gone isn't at C:\\Gone.exe. Fix it in Dacx on your PC.");
     }
@@ -347,6 +352,23 @@ void main() {
         expect(link.calls.where((c) => c == 'deck.icon').length, 2);
         final kept = await SharedPreferences.getInstance();
         expect(kept.getKeys().where((k) => k.startsWith('icon.')), {'icon.c1', 'icon.g1'});
+        await _close(tester);
+      });
+
+      testWidgets('deck: a slow Spotify answer holds up neither the deck nor its icons', (tester) async {
+        final slow = Completer<void>();
+        final link = FakeLink()
+          ..iconPng = _dot
+          ..spotifyWaits = slow;
+        await _show(tester, size, link, const DeckScreen());
+        expect(find.byType(Image), findsNWidgets(2));
+        // The game comes to the front while Spotify still hasn't answered.
+        link.pcDeck = _hades;
+        link.onDeckChanged?.call();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('DASH'), findsOneWidget);
+        slow.complete();
+        await tester.pump();
         await _close(tester);
       });
 

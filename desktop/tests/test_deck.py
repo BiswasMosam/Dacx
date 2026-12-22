@@ -6,12 +6,15 @@ fake PC with fake windows, a fake microphone and a fake keyboard.
 
 import base64
 import contextlib
+import ctypes
 import io
 import json
 import os
 import sys
 import tempfile
 import threading
+import time
+from unittest import mock
 
 from dacx.deck import Deck, clean_key, combo_text
 from tests import DacxTest
@@ -112,6 +115,30 @@ class Shortcuts(DacxTest):
         self.assertEqual(combo_text([CTRL, ALT, 0x2E]), "Ctrl+Alt+Delete")
         self.assertEqual(combo_text([WIN, 0x25]), "Win+Left")
         self.assertEqual(combo_text([0x7B]), "F12")
+
+
+class TwoShortcutsAtOnce(PhoneTest):
+    def prepare(self, user_data):
+        write_deck(user_data, {"id": "a", "kind": "shortcut", "keys": [CTRL, SHIFT, 0x4D]},
+                   {"id": "b", "kind": "shortcut", "keys": [ALT, 0x54]})
+
+    def test_they_are_typed_one_after_the_other(self):
+        # Two phones, or a Steps key and a shortcut: Ctrl+Shift+M and Alt+T
+        # mixed together would be neither.
+        typed, press = [], self.pc._keybd_event
+
+        def slowly(vk, scan, flags, extra):
+            time.sleep(0.01)
+            typed.append((vk, bool(flags & KEYUP)))
+            press(vk, scan, flags, extra)
+        with mock.patch.object(ctypes.windll.user32, "keybd_event", slowly):
+            first, second = self.pair(), self.pair()
+            for ws, key in ((first, "a"), (second, "b")):
+                ws.send(json.dumps({"type": "press", "keyId": key, "id": 1}))
+            self.assertEqual({json.loads(ws.recv(timeout=5))["sent"] for ws in (first, second)}, {"a", "b"})
+        a = [(CTRL, False), (SHIFT, False), (0x4D, False), (0x4D, True), (SHIFT, True), (CTRL, True)]
+        b = [(ALT, False), (0x54, False), (0x54, True), (ALT, True)]
+        self.assertIn(typed, (a + b, b + a))
 
 
 class AppKeyWindows(PhoneTest):

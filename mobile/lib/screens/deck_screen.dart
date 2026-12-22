@@ -44,8 +44,11 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   late final DeckLink _link = LinkScope.read(context);
   late final DeckStore _store = DeckStore(_link);
   late final _boot = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..forward();
-  // Keys show live state: the deck itself, Media's light, Spotify's art.
+  // The deck and its icons. The PC says when it changes, and then this asks at
+  // once, so nothing that can be slow waits in it.
   late final _poll = Poller(const Duration(seconds: 4), _fetch);
+  // What the keys show of the PC: Media's light, the brightness, Spotify's art.
+  late final _facePoll = Poller(const Duration(seconds: 4), _fetchFaces);
   // Live keys read every two seconds, and only while the deck shows one.
   late final _livePoll = Poller(const Duration(seconds: 2), _fetchLive);
   late final _bright = LatestSender<int>((v) => _link.send('brightness', {'action': 'set', 'value': v}));
@@ -78,8 +81,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     _store.load().then((_) {
       if (mounted) setState(() {});
       unawaited(_livePoll.now()); // the saved deck may have live keys
+      unawaited(_facePoll.now());
     });
     _poll.start();
+    _facePoll.start();
     _livePoll.start();
     _link.onDeckChanged = _poll.now;
   }
@@ -88,6 +93,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   void dispose() {
     if (_link.onDeckChanged == _poll.now) _link.onDeckChanged = null;
     _poll.stop();
+    _facePoll.stop();
     _livePoll.stop();
     _unselect?.cancel();
     _unnote?.cancel();
@@ -105,19 +111,26 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
       // The PC moved to another app's deck: its name, for a moment.
       if (_store.deck.deckId != was) _say(_store.deck.deckName.toUpperCase(), seconds: 2);
       unawaited(_livePoll.now()); // a new live key reads at once, not in two seconds
+      unawaited(_facePoll.now());
     }
+    if (await _store.fetchIcons() && mounted) setState(() {});
+  }
+
+  Future<void> _fetchFaces() async {
+    if (!_link.online) return;
     final slots = _store.deck.slots;
     final m = slots.any((k) => k?.page == 'media') ? await _link.send('media', {'action': 'state'}) : null;
-    final s = slots.any((k) => k?.page == 'spotify') ? await _link.send('spotify', {'action': 'status'}) : null;
     final b = _store.deck.hasBrightness && !_turning ? await _link.send('brightness', {'action': 'get'}) : null;
     if (!mounted) return;
-    final raw = s?['spotify'] as Map<String, dynamic>?;
     setState(() {
       _mediaPlaying = (m?['session'] as Map?)?['playing'] == true;
-      _sp = raw == null ? null : SpStatus.fromJson(raw);
       if (b?['brightness'] is int && !_turning) _brightness = b!['brightness'] as int;
     });
-    if (await _store.fetchIcons() && mounted) setState(() {});
+    // Last: Spotify's answer comes from the internet and can take seconds.
+    final s = slots.any((k) => k?.page == 'spotify') ? await _link.send('spotify', {'action': 'status'}) : null;
+    if (!mounted) return;
+    final raw = s?['spotify'] as Map<String, dynamic>?;
+    setState(() => _sp = raw == null ? null : SpStatus.fromJson(raw));
   }
 
   Future<void> _fetchLive() async {
@@ -136,6 +149,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
 
   Future<void> _go(Widget page) async {
     _poll.stop();
+    _facePoll.stop();
     _livePoll.stop();
     await Navigator.of(context).push(
       PageRouteBuilder(
@@ -153,6 +167,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     );
     if (mounted) {
       _poll.start();
+      _facePoll.start();
       _livePoll.start();
     }
   }

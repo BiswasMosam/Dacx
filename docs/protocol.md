@@ -113,7 +113,9 @@ A press is `{"type": "press", "keyId": "a41f09c2"}`. What comes back depends on 
 
 ## Commands
 
-After signing in, every command may carry an `"id"`, which comes back on its reply (`{"type": "result", …, "id": 7}` or `{"type": "error", "message": "…", "id": 7}`).
+After signing in, every command may carry an `"id"`, which comes back on its reply (`{"type": "result", …, "id": 7}` or `{"type": "error", "message": "…", "id": 7}`). Anything that is not a JSON object is answered `{"type": "error", "message": "bad_json"}`.
+
+Match replies by that id, not by their order. Each kind of command waits in a queue of its own, one queue for each phone: `press` and `launch`, `deck`, `volume`, `brightness`, `media`, `spotify`. Within a queue commands run in the order they came; between queues nothing waits, so a slow Spotify never holds up a key. A press on a Steps key waits in no queue, which is how a second press while it runs is refused at once.
 
 | `type` | `action` | Extra fields | Reply |
 |---|---|---|---|
