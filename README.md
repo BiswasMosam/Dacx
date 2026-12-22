@@ -84,7 +84,7 @@ Install the APK, open Dacx and scan the QR code on your PC. If the WiFi blinks, 
 ## Good to know
 
 - Pair once. The phone keeps its own key, so a restart on either side needs no new scan. To remove a phone, press Forget next to it on the PC.
-- Closing the window keeps Dacx in the tray, where your phone can still reach it. Quit and Start with Windows are in the tray icon's menu.
+- Closing the window keeps Dacx in the tray, where your phone can still reach it. Quit and Start with Windows are in the tray icon's menu. Starting Dacx again while it runs brings its window back instead of a second copy.
 - The Spotify queue can be read but not changed.
 - Android and Windows only, for now.
 

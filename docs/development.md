@@ -75,6 +75,7 @@ desktop/
 │   ├── keys.py           # What each kind of key does: open or bring forward, PC keys, shortcuts
 │   ├── tray.py           # The tray icon and its menu: Open, Pair a phone, Start with Windows, Quit
 │   ├── autostart.py      # Start with Windows: this user's Run key, started with --tray
+│   ├── single.py         # One Dacx at a time: a second start shows the first one's window
 │   ├── ws_server.py      # asyncio WebSocket server (LAN)
 │   ├── pairing.py        # The code, each phone's key hash, the lock after wrong codes
 │   ├── router.py         # One message from the phone, one call on the PC
@@ -85,7 +86,7 @@ desktop/
 └── tests/                # The real server and wiring, with a fake PC underneath
 ```
 
-Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing and keys, the lock after wrong codes, a web page refused, finding the PC on the network, Start with Windows and the tray menu, replies matched to taps, the knob, Pause that never toggles, the deck and every kind of key (an open app brought forward, a minimised one restored, Windows refusing a background app got round, a shortcut held and let go in order), an edit pushed to the phone, Spotify's errors. The speakers, microphone, keys, programs, their windows, the lock, the screen, media session, Spotify, the registry and the tray are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
+Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing and keys, the lock after wrong codes, a web page refused, finding the PC on the network, Start with Windows and the tray menu, one copy at a time, replies matched to taps, the knob, Pause that never toggles, the deck and every kind of key (an open app brought forward, a minimised one restored, Windows refusing a background app got round, a shortcut held and let go in order), an edit pushed to the phone, Spotify's errors. The speakers, microphone, keys, programs, their windows, the lock, the screen, media session, Spotify, the registry and the tray are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
 
 ## Tech stack
 

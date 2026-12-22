@@ -42,8 +42,14 @@ def build(user_data: str, port: int = 9876, host: str = "0.0.0.0"):
 
 def main():
     import customtkinter as ctk
-    from dacx import tray
+    from dacx import single, tray
     from dacx.app_window import AppWindow
+
+    # Already running (in the tray, say): show that one and leave. At sign-in
+    # (--tray) a second copy leaves without showing anything.
+    first = single.claim(show="--tray" not in sys.argv[1:])
+    if first is None:
+        return
 
     os.makedirs(USER_DATA, exist_ok=True)
     ctk.set_appearance_mode("dark")
@@ -64,7 +70,7 @@ def main():
     def on_window(fn):
         """Runs fn on the window's thread. The server's threads call this, and
         a phone can drop while Dacx quits, after the window has gone (found
-        23 Dec 2026): then there is nothing left to show it on."""
+        22 Dec 2026): then there is nothing left to show it on."""
         try:
             root.after(0, fn)
         except RuntimeError:
@@ -77,6 +83,8 @@ def main():
     # A phone used the code (it is good for one phone) or wrong codes locked
     # pairing: either way the window shows the new code and QR.
     server.pairing.on_code_changed = lambda: on_window(root.show_pairing_code)
+    # Another start of Dacx (the desktop shortcut) brings this window back.
+    single.listen(first, lambda: on_window(root.show_window))
 
     # The tray's menu runs on the tray's thread; the window does the work.
     icon = tray.start(open_window=lambda: root.after(0, root.show_window),
