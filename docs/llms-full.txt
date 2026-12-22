@@ -1,12 +1,12 @@
 # Dacx
 
-> Dacx turns an Android phone into a wireless Stream Deck for a Windows PC: media keys, a volume knob, a Spotify remote, and keys that open apps and games, press shortcuts or switch the sound output. It runs over your own WiFi. Free, MIT licence, no account, no cloud.
+> Dacx turns an Android phone into a wireless Stream Deck for a Windows PC: media keys, a volume knob, a Spotify remote, and keys that open apps and games, press shortcuts, run several steps, show live readings or switch the sound output, with a deck for each app that comes up when that app is in front. It runs over your own WiFi. Free, MIT licence, no account, no cloud.
 
 - Download page: https://www.mosambiswas.com/Dacx/
 - Windows app: https://github.com/BiswasMosam/Dacx/releases/latest/download/Dacx.exe (about 29 MB)
 - Android app: https://github.com/BiswasMosam/Dacx/releases/latest/download/Dacx.apk (about 25 MB)
 - Source: https://github.com/BiswasMosam/Dacx
-- Version: 0.3.0, released 22 Dec 2026
+- Version: 0.4.0, released 22 Dec 2026
 - Licence: MIT
 - Stack: Python 3.12 on Windows (CustomTkinter window, websockets server, pycaw for sound), Flutter for Android
 
@@ -18,7 +18,10 @@ Made by [Mosam Biswas](https://www.mosambiswas.com/), a software engineer in Nav
 - Keys are set up on the PC, in the Dacx window. Click a slot and choose what it does; drag a key to move it. The phone changes the moment you do.
 - An app or game key opens the program, or brings its window to the front if it is open already. The program is picked by its icon from everything in the Windows Start menu, Store apps and Steam games included.
 - A shortcut key presses any key combination you record, such as Ctrl+Shift+M.
-- A Sound output key moves the sound to the next speaker or headset in its list.
+- A Sound output key moves the sound to the next speaker or headset in its list, and shows where the sound is playing now.
+- A live key shows a reading from the PC, updated every two seconds: GPU temperature or load (NVIDIA cards), CPU, memory, or the clock.
+- A Steps key runs up to eight steps in order with one press: open an app, wait, press a shortcut, mute the mic.
+- A deck per app: give an app or a game its own keys, and the phone switches to them whenever that program is in front on the PC. Any other program brings the main deck back; the Dacx window, the taskbar and Alt+Tab leave the deck alone.
 - PC keys mute the microphone, take a screenshot, lock the PC or turn the screens off.
 - A brightness key is a knob that turns the brightness of every monitor, not only the main one.
 - The Media page drives whatever the PC is playing (Spotify, a browser, VLC) with separate Play and Pause keys and a volume knob.

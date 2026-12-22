@@ -1,8 +1,8 @@
 # Dacx
 
-> Dacx turns an Android phone into a wireless Stream Deck for a Windows PC: media keys, a volume knob, a Spotify remote, and keys that open apps and games, press shortcuts or switch the sound output. It runs over your own WiFi. Free, MIT licence, no account, no cloud.
+> Dacx turns an Android phone into a wireless Stream Deck for a Windows PC: media keys, a volume knob, a Spotify remote, and keys that open apps and games, press shortcuts, run several steps, show live readings or switch the sound output, with a deck for each app that comes up when that app is in front. It runs over your own WiFi. Free, MIT licence, no account, no cloud.
 
-- Version: 0.3.0 (22 Dec 2026)
+- Version: 0.4.0 (22 Dec 2026)
 - Runs on: Windows 10 or 11 (Dacx.exe) and Android 7 or newer (Dacx.apk), on the same WiFi
 - Cost: free, MIT licence
 - Everything in one file: https://www.mosambiswas.com/Dacx/llms-full.txt
