@@ -12,7 +12,9 @@ from ctypes import wintypes
 from unittest import mock
 
 import customtkinter as ctk
+from customtkinter.windows.widgets.scaling import ScalingTracker
 
+import dacx.app_window as app_window
 import dacx.apps as apps
 from dacx import keyface as kf
 from dacx.app_window import AppWindow
@@ -36,6 +38,10 @@ _kept: list = []
 class WindowTest(PhoneTest):
     main_deck: list = []
     app_decks: list = []
+    start_menu: list = []
+    # Mosam's screen: 1920 x 1080 with a taskbar along the bottom.
+    screen, work = (1920, 1080), (0, 0, 1920, 1032)
+    scale = 1.0             # what Windows says the screen is set to
 
     def prepare(self, user_data):
         with open(os.path.join(user_data, "deck.json"), "w", encoding="utf-8") as f:
@@ -43,8 +49,10 @@ class WindowTest(PhoneTest):
 
     def setUp(self):
         super().setUp()
-        self.enterContext(mock.patch.object(apps, "start_menu", lambda: []))
+        self.enterContext(mock.patch.object(apps, "start_menu", lambda: self.start_menu))
         self.enterContext(mock.patch.object(AppWindow, "TYPED_MS", 80))
+        self.enterContext(mock.patch.object(app_window, "_screen", lambda: (self.screen, self.work)))
+        self.enterContext(mock.patch.object(ScalingTracker, "get_window_dpi_scaling", lambda w: self.scale))
         self.win = AppWindow(self.server, self.actions, self.spotify, self.deck, self.keys)
         _kept.append(self.win)
         self.addCleanup(self.close_window)
@@ -58,6 +66,9 @@ class WindowTest(PhoneTest):
         for timer in self.win.tk.splitlist(self.win.tk.call("after", "info")):
             self.win.after_cancel(timer)
         self.win.destroy()
+        # CustomTkinter's own, kept for the whole process.
+        ScalingTracker.update_loop_running = False
+        ScalingTracker.widget_scaling = ScalingTracker.window_scaling = 1
 
     def live(self, seconds: float = 0.03):
         """Lets the window run: its timers, its drawing, and what its own
@@ -92,11 +103,16 @@ class WindowTest(PhoneTest):
             entry.insert("end", letter)
             entry._entry.event_generate("<KeyRelease>", keysym="a", when="now")
 
+    def key_box(self, slot: int) -> tuple:
+        """Where a key is on the canvas as it was drawn: x, y and its size, in pixels."""
+        cv = self.win._cv
+        drawn = [i for i in cv.find_all() if cv.type(i) == "image"][slot]
+        x, y = cv.coords(drawn)
+        return x, y, int(self.win.tk.call("image", "width", cv.itemcget(drawn, "image")))
+
     def middle(self, slot: int) -> tuple:
-        """The middle of a slot, in the canvas's own pixels."""
-        x, y, size = self.win._rects[slot]
-        k = self.win._cv.winfo_width() / (AppWindow.W - AppWindow.RAIL - AppWindow.PANEL)
-        return round((x + size / 2) * k), round((y + size / 2) * k)
+        x, y, size = self.key_box(slot)
+        return round(x + size / 2), round(y + size / 2)
 
     def mouse(self, event: str, x: int, y: int):
         self.win._cv.event_generate(event, x=x, y=y, when="now")
@@ -113,8 +129,14 @@ class WindowTest(PhoneTest):
             self.mouse("<B1-Motion>", x0 + (x1 - x0) * i // 5, y0 + (y1 - y0) * i // 5)
         self.mouse("<ButtonRelease-1>", x1, y1)
 
+    def text_box(self, start: str, cv=None) -> tuple:
+        """The box round the first text drawn on a canvas that starts with this."""
+        cv = cv or self.win._cv
+        return cv.bbox(next(i for i in cv.find_all()
+                            if cv.type(i) == "text" and cv.itemcget(i, "text").startswith(start)))
+
     def click_tab(self, deck: str):
-        x0, y0, x1, y1, _ = next(t for t in self.win._tabs if t[4] == deck)
+        x0, y0, x1, y1 = self.text_box(deck.upper())
         self.mouse("<ButtonPress-1>", (x0 + x1) // 2, (y0 + y1) // 2)
         self.mouse("<ButtonRelease-1>", (x0 + x1) // 2, (y0 + y1) // 2)
 
@@ -185,7 +207,7 @@ class Names(WindowTest):
     def test_opening_another_deck_at_once_keeps_the_name(self):
         self.click(0)
         self.type_name("New name")
-        self.click_tab("d1")
+        self.click_tab("Hades")
         self.saved()
         self.assertEqual((self.names()[0], self.names("d1")), ("New name", ["Dash"]))
 
@@ -227,12 +249,12 @@ class Names(WindowTest):
         self.assertEqual(self.names(), ["Old name", None, "Old steps", "Old sound"])
 
     def test_a_decks_new_name_is_kept_too(self):
-        self.click_tab("d1")
+        self.click_tab("Hades")
         self.type_name("Hades II")
-        self.click_tab("d2")                    # at once
+        self.click_tab("Celeste")               # at once
         self.type_name("Mountain")
         self.saved()
-        self.click_tab("main")
+        self.click_tab("Main")
         self.assertEqual([d["name"] for d in self.deck.decks()], ["Main", "Hades II", "Mountain"])
 
     def test_a_name_that_cant_be_saved_doesnt_swallow_the_click(self):
@@ -301,3 +323,119 @@ class ClosingIt(WindowTest):
         self.win.close_to_tray = False
         self.assertFalse(self.windows_closes_it())
         self.assertTrue(self.win.winfo_exists())        # main.py puts it away in order
+
+
+class ScreenAt(WindowTest):
+    """Windows' display scaling. CustomTkinter makes its own widgets bigger to
+    match, but the deck, the rail and the App picker are plain Tk canvases:
+    until 22 Dec 2026 they stayed small, in a corner of a window grown for them."""
+    main_deck = [shortcut("a", "One", CTRL, 0x31), shortcut("b", "Two", CTRL, 0x32),
+                 {"id": "app", "kind": "app", "label": "Hades", "path": HADES, "color": "plain"}]
+    app_decks = [{"id": "d1", "name": "Hades", "apps": [HADES], "slots": [shortcut("c", "Dash", 0x20)]}]
+    start_menu = [("Celeste", "Celeste", CELESTE), ("Hades", "Hades", HADES)]
+    screen, work = (3840, 2160), (0, 0, 3840, 2064)     # room for the window at 200 %
+
+    def at(self, scale: float):
+        """The window opened again on a screen set to this."""
+        self.close_window()
+        self.scale = scale
+        self.win = AppWindow(self.server, self.actions, self.spotify, self.deck, self.keys)
+        _kept.append(self.win)
+        self.live(0.1)
+
+    def shape(self) -> dict:
+        """What the window looks like, each part in pixels."""
+        w = self.win
+        first, last = self.key_box(0), self.key_box(17)
+        title, sub = self.text_box("MAIN  6"), self.text_box("as your phone")
+        return {"window": (w.winfo_width(), w.winfo_height()),
+                "rail": (w._rail.winfo_width(), w._rail.winfo_height()),
+                "deck": (w._cv.winfo_x(), w._cv.winfo_width(), w._cv.winfo_height()),
+                "panel": (w._panel.winfo_x(), w._panel.winfo_height()),
+                "first key": first, "last key": last,
+                "title": (title[0], title[1], title[2] - title[0]), "beside it": (sub[0], sub[2] - sub[0])}
+
+    def test_the_whole_window_grows_with_the_screens_scale(self):
+        normal = self.shape()
+        for scale in (1.25, 1.5, 2.0):
+            self.at(scale)
+            for part, sizes in self.shape().items():
+                for now, before in zip(sizes, normal[part]):
+                    # Letters come in whole pixels: a line of 40 may be a few off.
+                    slack = 0.06 * before * scale if part in ("title", "beside it") else 2
+                    self.assertAlmostEqual(now, before * scale, delta=max(3, slack), msg=f"{part} at {scale}")
+
+    def test_keys_and_tabs_are_clicked_where_they_are_drawn(self):
+        self.at(1.5)
+        for slot in (0, 1, 17):
+            self.click(slot)
+            self.assertEqual(self.win._sel, slot)
+        self.drag(0, 7)
+        self.assertEqual(self.names(), [None, "Two", "Hades", None, None, None, None, "One"])
+        self.click_tab("Hades")
+        self.assertEqual(self.win._edit, "d1")
+
+    def test_moved_to_another_screen_while_it_runs(self):
+        self.click(0)
+        normal = self.shape()
+        self.scale = 1.5                        # CustomTkinter looks ten times a second
+        self.until(lambda: self.win._cv.winfo_width() > normal["deck"][1], "the deck never grew")
+        self.live(0.05)
+        moved = self.shape()
+        self.at(1.5)
+        self.click(0)
+        self.assertEqual(moved, self.shape())   # as if it had opened there
+        self.assertEqual(self.win._sel, 0)
+
+    def picker(self) -> tuple:
+        """The App picker of the third key: its canvas, how tall it is, and how
+        big it draws its first app and that app's name."""
+        self.click(2)
+        cv = self.win._picker["cv"]
+        self.until(lambda: self.win._apps is not None and cv.find_withtag("tile"), "no apps came")
+        self.live(0.05)
+        x0, y0, x1, y1 = cv.coords(self.win._picker["rects"][0])
+        name = self.text_box("Celeste", cv)
+        return cv, (cv.winfo_width(), cv.winfo_height(), x1 - x0, y1 - y0, name[3] - name[1])
+
+    def test_the_app_picker_grows_too_and_is_clicked_where_it_is_drawn(self):
+        _, normal = self.picker()
+        self.at(1.5)
+        cv, now = self.picker()
+        for grown, before in zip(now, normal):
+            self.assertAlmostEqual(grown, before * 1.5, delta=3)
+        x0, y0, x1, y1 = self.text_box("Celeste", cv)
+        x, y = (x0 + x1) // 2, (y0 + y1) // 2 - round(cv.canvasy(0))
+        for event in ("<Motion>", "<ButtonPress-1>"):
+            cv.event_generate(event, x=x, y=y, when="now")
+        self.assertEqual(self.deck.slots()[2]["path"], CELESTE)
+
+
+class WhereItOpens(WindowTest):
+    def box(self) -> tuple:
+        w = self.win
+        return w.winfo_x(), w.winfo_y(), w.winfo_width(), w.winfo_height()
+
+    def test_in_the_middle_of_the_screen(self):
+        self.assertEqual(self.box(), (400, 210, 1120, 660))
+
+
+class OnAScaledLaptop(WhereItOpens):
+    """1920 x 1080 at 150 %, what most laptops come set to."""
+    scale, work = 1.5, (0, 0, 1920, 1008)
+
+    def test_in_the_middle_of_the_screen(self):
+        # Centred it would reach 27 px under the taskbar.
+        self.assertEqual(self.box(), (120, 18, 1680, 990))
+
+
+class OnASmallScreen(WhereItOpens):
+    """1366 x 768 at 125 %: the window is 1400 x 825 there, and can't be resized."""
+    scale, screen, work = 1.25, (1366, 768), (0, 0, 1366, 708)
+
+    def test_in_the_middle_of_the_screen(self):
+        x, y, w, h = self.box()
+        self.assertTrue(0 <= x and x + w <= 1366 and 0 <= y and y + h <= 708, self.box())
+        self.assertGreater(h, 700)              # no smaller than it has to be
+        self.click(17)
+        self.assertEqual(self.win._sel, 17)

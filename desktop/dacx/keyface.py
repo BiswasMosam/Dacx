@@ -99,7 +99,9 @@ def _fit(d, text: str, path: str, px: int, width: int):
     return _font(path, px)
 
 
-def empty_slot(size: int, hover: bool = False) -> Image.Image:
+def empty_slot(size: int, hover: bool = False, px: Optional[int] = None) -> Image.Image:
+    """size: how big the window lays it out. px: how many pixels that is on
+    this screen (more than size when Windows is set to 125 % or 150 %)."""
     n = size * S
     img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -108,13 +110,15 @@ def empty_slot(size: int, hover: bool = False) -> Image.Image:
                         outline=_rgba("#FFFFFF", 26 if hover else 12), width=S)
     if hover:
         _centre_text(d, (0, 0, n, n), "+", _font(MONO, int(n * 0.3)), _rgba(MUTED))
-    return img.resize((size, size), Image.LANCZOS)
+    return img.resize((px or size, px or size), Image.LANCZOS)
 
 
 def render(key: dict, size: int, icon_png: Optional[bytes] = None,
-           mic_muted: bool = False, live: Optional[dict] = None) -> Image.Image:
+           mic_muted: bool = False, live: Optional[dict] = None,
+           px: Optional[int] = None) -> Image.Image:
     """live: what a live key reads now, or where a Sound output key's sound
-    is going (live.py); None before the first reading."""
+    is going (live.py); None before the first reading. size and px: as for
+    empty_slot()."""
     n = size * S
     color = key.get("color", "plain")
     kind, page = key.get("kind"), key.get("page")
@@ -192,7 +196,7 @@ def render(key: dict, size: int, icon_png: Optional[bytes] = None,
         r = 3.5 * S
         cx, cy = n - max(6, min(12, size * 0.09)) * S - r, max(6, min(12, size * 0.09)) * S + r
         d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=_rgba(lit))
-    return img.resize((size, size), Image.LANCZOS)
+    return img.resize((px or size, px or size), Image.LANCZOS)
 
 
 def _mix(a: str, b: str, t: float) -> tuple:
@@ -249,7 +253,7 @@ def _spotify_mark(d, art, size):
         d.arc(box, 235, 305, fill=green, width=max(1, int(r * thick)))
 
 
-def cursor(name: str, color: str) -> Image.Image:
+def cursor(name: str, color: str, scale: float = 1.0) -> Image.Image:
     """A phone's cursor on the canvas: an arrow and its name on a note."""
     f = _font(MONO_BOLD, 10 * S)
     tw = int(d_len(name, f))
@@ -262,7 +266,7 @@ def cursor(name: str, color: str) -> Image.Image:
               fill=fill, outline=_rgba(INK))
     d.rectangle((12 * S, 15 * S, 12 * S + tw + 12 * S, 15 * S + 17 * S), fill=fill)
     d.text((18 * S, 17 * S), name, font=f, fill=_rgba(INK))
-    return img.resize((w // S, h // S), Image.LANCZOS)
+    return img.resize((int(w / S * scale), int(h / S * scale)), Image.LANCZOS)
 
 
 def d_len(text: str, font) -> float:

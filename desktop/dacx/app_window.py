@@ -22,6 +22,7 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+from ctypes import wintypes
 from tkinter import filedialog
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -78,6 +79,19 @@ def _caps(parent, text: str, color: str = MUTED) -> ctk.CTkLabel:
                         text_color=color, anchor="w")
 
 
+# ── Where the window goes ─────────────────────────────────────────────────────
+
+def _screen() -> tuple:
+    """The main screen's size and, in it, what the taskbar leaves free (left,
+    top, right, bottom). Asked of Windows, not Tk: Tk measured the screen before
+    CustomTkinter made this process see its real pixels."""
+    user32 = ctypes.windll.user32
+    work = wintypes.RECT()
+    user32.SystemParametersInfoW(0x30, 0, ctypes.byref(work), 0)    # SPI_GETWORKAREA
+    return ((user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)),
+            (work.left, work.top, work.right, work.bottom))
+
+
 # ── App window ────────────────────────────────────────────────────────────────
 class AppWindow(ctk.CTk):
     W, H = 1120, 660
@@ -95,9 +109,7 @@ class AppWindow(ctk.CTk):
 
         self.title("Dacx")
         _use_dacx_icon(self)
-        x = (self.winfo_screenwidth() - self.W) // 2
-        y = max(0, (self.winfo_screenheight() - self.H) // 2)
-        self.geometry(f"{self.W}x{self.H}+{x}+{y}")
+        self._place()
         self.resizable(False, False)
         self.overrideredirect(True)   # frameless
         self._drag_x = self._drag_y = 0
@@ -117,7 +129,6 @@ class AppWindow(ctk.CTk):
         self._press: Optional[tuple] = None     # (slot, x, y) of a mouse press
         self._dragging = False
         self._drop: Optional[int] = None
-        self._ghost = None
         self._grid = deck.phone_grid
         self._mic_muted: dict[str, bool] = {}
         # Phones on the canvas: client id → name, colour, slot, when it pressed.
@@ -201,10 +212,85 @@ class AppWindow(ctk.CTk):
     def _do_drag(self, e):
         self.geometry(f"+{e.x_root - self._drag_x}+{e.y_root - self._drag_y}")
 
+    # ── The screen's scale ────────────────────────────────────────────────────
+    #
+    # The window is laid out in units of 1/96 inch, a pixel each at Windows'
+    # 100 %. At 125 % or 150 % CustomTkinter makes its own widgets that much
+    # bigger; the plain Tk canvases here (the deck, the rail, the App picker) it
+    # leaves alone, and until 22 Dec 2026 they stayed small in a corner. Now
+    # each is drawn in units and stretched at the end (_to_screen). Tk stretches
+    # where things are, not letters, line widths or pictures: those are made
+    # with _k, the pixels in a unit.
+
+    def _place(self):
+        """In the middle of the main screen, clear of the taskbar. It can't be
+        resized, so on a screen too small for it, it is made to fit."""
+        (sw, sh), (left, top, right, bottom) = _screen()
+        self._k = self._get_window_scaling()
+        fits = min((right - left) / (self.W * self._k), (bottom - top) / (self.H * self._k))
+        if fits < 1:
+            ctk.set_widget_scaling(fits)
+            ctk.set_window_scaling(fits)
+        w, h = round(self.W * self._k), round(self.H * self._k)
+        x = max(left, min((sw - w) // 2, right - w))
+        y = max(top, min((sh - h) // 2, bottom - h))
+        self.geometry(f"{self.W}x{self.H}+{x}+{y}")
+
+    def _set_scaling(self, new_widget_scaling, new_window_scaling):
+        """CustomTkinter calls this when the window is moved to a screen with
+        another scale, or Windows' setting is changed."""
+        # It would keep the size it measures, a pixel off after rounding.
+        self._current_width, self._current_height = self.W, self.H
+        super()._set_scaling(new_widget_scaling, new_window_scaling)
+        self._k = new_window_scaling
+        if not hasattr(self, "_line"):
+            return                      # from _place: nothing is built yet
+        self._images.clear()
+        self._app_photos.clear()
+        for c in self._cursors.values():
+            c["image"] = ImageTk.PhotoImage(kf.cursor(c["name"], c["colour"], self._k))
+        self._size_canvases()
+        self._draw_rail()
+        self._draw()
+        self._draw_picker()
+        self.show_pairing_code()        # and with it the QR code, sharp again
+
+    def _size_canvases(self):
+        k, W, H, R, P = self._k, self.W, self.H, self.RAIL, self.PANEL
+        self._rail.configure(width=round(R * k), height=round(H * k))
+        self._cv.configure(width=round((W - R - P) * k), height=round(H * k))
+        self._cv.place(x=round(R * k), y=0)
+        self._line.configure(width=round(k), height=round(H * k))
+        self._line.place(x=round((W - P) * k), y=0)
+        self._tile_font.configure(size=-round(8 * 4 / 3 * k))
+        if self._picker and self._picker["cv"].winfo_exists():
+            self._size_picker(self._picker["cv"])
+
+    def _size_picker(self, cv: tk.Canvas):
+        cv.configure(height=round(120 * self._k), yscrollincrement=round(16 * self._k))
+        cv.pack_configure(pady=(round(10 * self._k), 0))
+
+    def _to_screen(self, cv: tk.Canvas):
+        """The last step of every drawing: from units to this screen's pixels."""
+        if self._k != 1:
+            cv.scale("all", 0, 0, self._k, self._k)
+
+    def _in_units(self, e) -> tuple:
+        """Where on a canvas the mouse is."""
+        return e.x / self._k, e.y / self._k
+
+    def _mono(self, points: int, *style) -> tuple:
+        """The canvases' font, sized in pixels (negative, for Tk): points it
+        would turn into the pixels of a screen at 100 %."""
+        return (MONO, -round(points * 4 / 3 * self._k), *style)
+
+    def _right_of(self, cv: tk.Canvas, text: int, x: float) -> float:
+        """Where a text just drawn from x ends, in units."""
+        return x + (cv.bbox(text)[2] - x) / self._k
+
     # ── Layout: rail, canvas, panel ───────────────────────────────────────────
 
-    @staticmethod
-    def _draw_mark(cv, x, y, w):
+    def _draw_mark(self, cv, x, y, w):
         """The Dacx mark, as on the phone and the icons: a 2 x 2 deck with the
         top right key picked, held in the selection box."""
         gap = round(w * 0.12)
@@ -216,30 +302,33 @@ class AppWindow(ctk.CTk):
                                 fill=ACCENT if (c, r) == (1, 0) else "#24242C")
         o = 2
         fx0, fy0, fx1, fy1 = x + k + gap - o, y - o, x + 2 * k + gap + o, y + k + o
-        cv.create_rectangle(fx0, fy0, fx1, fy1, outline=ACCENT, width=1)
+        cv.create_rectangle(fx0, fy0, fx1, fy1, outline=ACCENT, width=self._k)
         for hx, hy in ((fx0, fy0), (fx1, fy0), (fx0, fy1), (fx1, fy1)):
             cv.create_rectangle(hx - 1.5, hy - 1.5, hx + 1.5, hy + 1.5,
-                                fill="#F4F4F8", outline=ACCENT)
+                                fill="#F4F4F8", outline=ACCENT, width=self._k)
+
+    def _draw_rail(self):
+        """The rail, as on the phone: the mark, the page name, the link light
+        (_refresh_devices lights it)."""
+        cv, x, H = self._rail, self.RAIL // 2, self.H
+        cv.delete("all")
+        self._draw_mark(cv, 12, 16, 32)
+        cv.create_text(x, 96, text="DECK", angle=90, anchor="e", font=self._mono(10, "bold"), fill=TEXT)
+        self._rail_dot = cv.create_oval(x - 4, H - 30, x + 4, H - 22, fill=MUTED, outline="")
+        self._rail_count = cv.create_text(x, H - 46, text="0", font=self._mono(10, "bold"), fill=MUTED)
+        self._to_screen(cv)
 
     def _build(self):
-        W, H, R, P = self.W, self.H, self.RAIL, self.PANEL
+        W, H, P = self.W, self.H, self.PANEL
 
-        # The rail, as on the phone: the mark, the page name, the link light.
-        self._rail = tk.Canvas(self, width=R, height=H, bg=RAIL_BG, highlightthickness=0)
+        self._rail = tk.Canvas(self, bg=RAIL_BG, highlightthickness=0)
         self._rail.place(x=0, y=0)
-        self._draw_mark(self._rail, 12, 16, 32)
-        self._rail.create_text(R // 2, 96, text="DECK", angle=90, anchor="e",
-                               font=(MONO, 10, "bold"), fill=TEXT)
-        self._rail_dot = self._rail.create_oval(R // 2 - 4, H - 30, R // 2 + 4, H - 22,
-                                                fill=MUTED, outline="")
-        self._rail_count = self._rail.create_text(R // 2, H - 46, text="0",
-                                                  font=(MONO, 10, "bold"), fill=MUTED)
+        self._draw_rail()
         self._rail.bind("<ButtonPress-1>", self._start_drag)
         self._rail.bind("<B1-Motion>", self._do_drag)
 
         # The canvas, with the deck on it.
-        self._cv = tk.Canvas(self, width=W - R - P, height=H, bg=BG, highlightthickness=0)
-        self._cv.place(x=R, y=0)
+        self._cv = tk.Canvas(self, bg=BG, highlightthickness=0)
         self._cv.bind("<ButtonPress-1>", self._on_press)
         self._cv.bind("<B1-Motion>", self._on_motion)
         self._cv.bind("<ButtonRelease-1>", self._on_release)
@@ -247,7 +336,9 @@ class AppWindow(ctk.CTk):
         self._cv.bind("<Leave>", lambda e: self._set_hover(None))
 
         # The panel: this PC, or the selected slot.
-        tk.Frame(self, width=1, height=H, bg=LINE).place(x=W - P, y=0)
+        self._line = tk.Frame(self, bg=LINE)
+        self._tile_font = tkfont.Font(self, family=UI)      # the App picker's names
+        self._size_canvases()
         self._panel = ctk.CTkFrame(self, fg_color=PANEL_BG, corner_radius=0, width=P - 1, height=H)
         self._panel.place(x=W - P + 1, y=0)
         self._panel.pack_propagate(False)
@@ -326,10 +417,11 @@ class AppWindow(ctk.CTk):
         return cols, rows, size, gap, x0, y0, fw, fh
 
     def _key_image(self, key: Optional[dict], size: int, hover: bool):
+        px = round(size * self._k)
         if key is None:
             sig = ("empty", size, hover)
             if sig not in self._images:
-                self._images[sig] = ImageTk.PhotoImage(kf.empty_slot(size, hover))
+                self._images[sig] = ImageTk.PhotoImage(kf.empty_slot(size, hover, px))
             return self._images[sig]
         from .deck import public_key
         pub = public_key(key)
@@ -341,7 +433,7 @@ class AppWindow(ctk.CTk):
             if len(self._images) > 300:
                 self._images.clear()
             self._images[sig] = ImageTk.PhotoImage(kf.render(pub, size, icon, mic_muted=muted,
-                                                             live=reading))
+                                                             live=reading, px=px))
         return self._images[sig]
 
     def _app_key_icon(self, key: dict):
@@ -376,9 +468,9 @@ class AppWindow(ctk.CTk):
         clients = self._server.get_clients()
         who = clients[-1]["name"] if clients else None
         # A design tool's frame name, over its top-left corner.
-        title = cv.create_text(x0, y0 - 18, anchor="sw", font=(MONO, 10, "bold"), fill=TEXT,
+        title = cv.create_text(x0, y0 - 18, anchor="sw", font=self._mono(10, "bold"), fill=TEXT,
                                text=f"{self._deck_name(self._edit).upper()}  {cols} × {rows}")
-        cv.create_text(cv.bbox(title)[2] + 14, y0 - 18, anchor="sw", font=(MONO, 9), fill=MUTED,
+        cv.create_text(self._right_of(cv, title, x0) + 14, y0 - 18, anchor="sw", font=self._mono(9), fill=MUTED,
                        text=f"as {who} lays it out" if who else "as your phone lays it out")
 
         self._rects = []
@@ -391,7 +483,7 @@ class AppWindow(ctk.CTk):
 
         hidden = sum(1 for k in slots[cols * rows:] if k)
         if hidden:
-            cv.create_text(x0, y0 + fh + 22, anchor="nw", font=(MONO, 9), fill=kf.WARN,
+            cv.create_text(x0, y0 + fh + 22, anchor="nw", font=self._mono(9), fill=kf.WARN,
                            text=f"{hidden} more key{'s' if hidden > 1 else ''} past the last slot "
                                 f"this phone shows")
 
@@ -405,12 +497,13 @@ class AppWindow(ctk.CTk):
             self._selection(self._sel, ACCENT, tag=self._sel_tag(slots))
         if self._dragging and self._drop is not None:
             x, y, s = self._rects[self._drop]
-            cv.create_rectangle(x - 4, y - 4, x + s + 4, y + s + 4, outline=ACCENT, dash=(4, 3), width=1)
+            cv.create_rectangle(x - 4, y - 4, x + s + 4, y + s + 4, outline=ACCENT, dash=(4, 3), width=self._k)
 
         for c in self._cursors.values():
             if c["slot"] is not None and c["slot"] < len(self._rects):
                 x, y, s = self._rects[c["slot"]]
                 cv.create_image(x + s - 6, y + s - 8, image=c["image"], anchor="nw")
+        self._to_screen(cv)
 
     def _sel_tag(self, slots) -> str:
         key = slots[self._sel] if self._sel < len(slots) else None
@@ -424,7 +517,7 @@ class AppWindow(ctk.CTk):
         cv = self._cv
         x, y, s = self._rects[slot]
         o, h = 5, 7
-        cv.create_rectangle(x - o, y - o, x + s + o, y + s + o, outline=color, width=1.5)
+        cv.create_rectangle(x - o, y - o, x + s + o, y + s + o, outline=color, width=1.5 * self._k)
         for hx, hy in ((x - o, y - o), (x + s + o, y - o), (x - o, y + s + o), (x + s + o, y + s + o)):
             cv.create_rectangle(hx - h // 2, hy - h // 2, hx + h // 2 + 1, hy + h // 2 + 1,
                                 fill=color, outline="")
@@ -432,9 +525,9 @@ class AppWindow(ctk.CTk):
             tw = len(tag) * 7 + 10
             cx = x + s / 2
             cv.create_rectangle(cx - tw / 2, y + s + o + 8, cx + tw / 2, y + s + o + 26, fill=color, outline="")
-            cv.create_text(cx, y + s + o + 17, text=tag, font=(MONO, 9, "bold"), fill="#FFFFFF")
+            cv.create_text(cx, y + s + o + 17, text=tag, font=self._mono(9, "bold"), fill="#FFFFFF")
 
-    def _slot_at(self, x: int, y: int) -> Optional[int]:
+    def _slot_at(self, x: float, y: float) -> Optional[int]:
         for i, (sx, sy, s) in enumerate(self._rects):
             if sx <= x < sx + s and sy <= y < sy + s:
                 return i
@@ -450,19 +543,21 @@ class AppWindow(ctk.CTk):
 
     def _on_hover(self, e):
         if not self._dragging:
-            self._set_hover(self._slot_at(e.x, e.y))
-            if self._tab_at(e.x, e.y):
+            x, y = self._in_units(e)
+            self._set_hover(self._slot_at(x, y))
+            if self._tab_at(x, y):
                 self._cv.configure(cursor="hand2")
 
     def _on_press(self, e):
         self._save_typing()         # before the key moves or another deck opens
         self._cv.focus_set()
-        tab = self._tab_at(e.x, e.y)
+        x, y = self._in_units(e)
+        tab = self._tab_at(x, y)
         if tab:
             self._press = None
             self._open_tab(tab)
             return
-        self._press = (self._slot_at(e.x, e.y), e.x, e.y)
+        self._press = (self._slot_at(x, y), x, y)
         self._dragging = False
 
     def _on_motion(self, e):
@@ -472,14 +567,14 @@ class AppWindow(ctk.CTk):
         slots = self._slots()
         if src is None or src >= len(slots) or slots[src] is None:
             return
-        if not self._dragging and abs(e.x - px) + abs(e.y - py) < 6:
+        x, y = self._in_units(e)
+        if not self._dragging and abs(x - px) + abs(y - py) < 6:
             return
         self._dragging = True
-        self._drop = self._slot_at(e.x, e.y)
+        self._drop = self._slot_at(x, y)
         self._draw()
-        _, _, s = self._rects[src]
-        img = self._key_image(slots[src], s, hover=False)
-        self._cv.create_image(e.x - s // 2, e.y - s // 2, image=img, anchor="nw")
+        img = self._key_image(slots[src], self._rects[src][2], hover=False)
+        self._cv.create_image(e.x - img.width() // 2, e.y - img.height() // 2, image=img, anchor="nw")
 
     def _on_release(self, e):
         if not self._press:
@@ -569,15 +664,15 @@ class AppWindow(ctk.CTk):
             if d["id"] is not None and d["id"] == self._deck.active:
                 cv.create_oval(x, y - 3, x + 6, y + 3, fill=SUCCESS, outline="")
                 tx += 11
-            t = cv.create_text(tx, y, anchor="w", font=(MONO, 10, "bold"),
+            t = cv.create_text(tx, y, anchor="w", font=self._mono(10, "bold"),
                                text=name.upper(), fill=TEXT if on else MUTED)
-            x1 = cv.bbox(t)[2]
+            x1 = self._right_of(cv, t, tx)
             if on:
-                cv.create_line(x, y + 12, x1, y + 12, fill=ACCENT, width=2)
+                cv.create_line(x, y + 12, x1, y + 12, fill=ACCENT, width=2 * self._k)
             self._tabs.append((x - 6, y - 12, x1 + 6, y + 14, d["id"] or "+"))
             x = x1 + 22
 
-    def _tab_at(self, x: int, y: int) -> Optional[str]:
+    def _tab_at(self, x: float, y: float) -> Optional[str]:
         return next((t for x0, y0, x1, y1, t in self._tabs if x0 <= x < x1 and y0 <= y < y1), None)
 
     def _open_tab(self, tab: str):
@@ -732,12 +827,12 @@ class AppWindow(ctk.CTk):
             if source not in self._app_icons:
                 try:
                     png = apps.icon_of(source, 48)
-                    self._app_icons[source] = (Image.open(io.BytesIO(png)).convert("RGBA")
-                                               .resize((32, 32), Image.LANCZOS) if png else None)
+                    self._app_icons[source] = Image.open(io.BytesIO(png)).convert("RGBA") if png else None
                 except Exception:
                     self._app_icons[source] = None
             img = self._app_icons[source]
             if img is not None:
+                img = img.resize((32, 32), Image.LANCZOS)
                 return ctk.CTkImage(light_image=img, dark_image=img, size=(20, 20))
         if not hasattr(self, "_no_icon"):       # a plain tile keeps the names in line
             from PIL import ImageDraw
@@ -1108,8 +1203,9 @@ class AppWindow(ctk.CTk):
         search = ctk.CTkEntry(row, height=32, corner_radius=4, fg_color=FIELD, border_color=LINE,
                               text_color=TEXT, font=(UI, 12), placeholder_text="Search apps and games")
         search.pack(side="left", fill="x", expand=True)
-        cv = tk.Canvas(area, bg=PANEL_BG, highlightthickness=0, bd=0, height=120, yscrollincrement=16)
-        cv.pack(fill="both", expand=True, pady=(10, 0))
+        cv = tk.Canvas(area, bg=PANEL_BG, highlightthickness=0, bd=0)
+        cv.pack(fill="both", expand=True)
+        self._size_picker(cv)
 
         def use(p: str, label: str = ""):
             p = p.strip()
@@ -1235,8 +1331,7 @@ class AppWindow(ctk.CTk):
                 path = self._icon_queue.pop(0)
             try:
                 png = apps.icon_of(path, 48)
-                img = (Image.open(io.BytesIO(png)).convert("RGBA").resize((32, 32), Image.LANCZOS)
-                       if png else None)
+                img = Image.open(io.BytesIO(png)).convert("RGBA") if png else None
             except Exception:
                 img = None
             self._app_icons[path] = img
@@ -1247,7 +1342,8 @@ class AppWindow(ctk.CTk):
 
     def _tile_photo(self, path: str):
         if path not in self._app_photos and self._app_icons.get(path) is not None:
-            self._app_photos[path] = ImageTk.PhotoImage(self._app_icons[path])
+            side = round(32 * self._k)
+            self._app_photos[path] = ImageTk.PhotoImage(self._app_icons[path].resize((side, side), Image.LANCZOS))
         return self._app_photos.get(path)
 
     @staticmethod
@@ -1276,11 +1372,9 @@ class AppWindow(ctk.CTk):
         p = self._picker
         if not p or not p["cv"].winfo_exists():
             return
-        cv = p["cv"]
+        cv, k = p["cv"], self._k
         cv.delete("all")
-        if not hasattr(self, "_tile_font"):
-            self._tile_font = tkfont.Font(family=UI, size=8)
-        w = max(cv.winfo_width(), 200)
+        w = max(cv.winfo_width() / k, 200)
         cols, th = 4, 74
         tw = w / cols
         q = p["query"].casefold()
@@ -1296,7 +1390,7 @@ class AppWindow(ctk.CTk):
             if not items:
                 continue
             cv.create_text(1, y + 7, text=f"{title.upper()}  {len(items)}", anchor="w",
-                           font=(MONO, 9, "bold"), fill=MUTED)
+                           font=self._mono(9, "bold"), fill=MUTED)
             y += 20
             for i, a in enumerate(items):
                 n = len(shown)
@@ -1311,24 +1405,25 @@ class AppWindow(ctk.CTk):
                     cv.create_image(cx, y0 + 22, image=img, tags=tags)
                 else:
                     cv.create_rectangle(cx - 15, y0 + 7, cx + 15, y0 + 37, fill=LINE, outline="", tags=tags)
-                    cv.create_text(cx, y0 + 22, text=a.name[:1].upper(), font=(MONO, 12, "bold"),
+                    cv.create_text(cx, y0 + 22, text=a.name[:1].upper(), font=self._mono(12, "bold"),
                                    fill=MUTED, tags=tags)
                 on = current is not None and os.path.normcase(a.path) == current
-                cv.create_text(cx, y0 + 44, text=self._two_lines(a.name, int(tw) - 8, self._tile_font),
+                cv.create_text(cx, y0 + 44, text=self._two_lines(a.name, int(tw * k) - round(8 * k), self._tile_font),
                                anchor="n", justify="center", font=self._tile_font,
                                fill=TEXT if on else MUTED, tags=tags)
                 if on:      # the canvas look's selection box, as on the deck
                     bx0, by0, bx1, by1 = x0 + 3, y0 + 2, x0 + tw - 3, y0 + th - 4
-                    cv.create_rectangle(bx0, by0, bx1, by1, outline=ACCENT, width=1, tags=tags)
+                    cv.create_rectangle(bx0, by0, bx1, by1, outline=ACCENT, width=k, tags=tags)
                     for hx, hy in ((bx0, by0), (bx1, by0), (bx0, by1), (bx1, by1)):
                         cv.create_rectangle(hx - 2, hy - 2, hx + 2, hy + 2, fill=ACCENT, outline="", tags=tags)
             y += -(-len(items) // cols) * th + 10
         if self._apps is None:
-            cv.create_text(1, y + 8, text="Reading the Start menu…", anchor="w", font=(MONO, 9), fill=MUTED)
+            cv.create_text(1, y + 8, text="Reading the Start menu…", anchor="w", font=self._mono(9), fill=MUTED)
             y += 24
         elif not shown:
-            cv.create_text(w / 2, 24, text="Nothing by that name", font=(MONO, 9), fill=MUTED)
-        cv.configure(scrollregion=(0, 0, w, max(y, cv.winfo_height())))
+            cv.create_text(w / 2, 24, text="Nothing by that name", font=self._mono(9), fill=MUTED)
+        self._to_screen(cv)
+        cv.configure(scrollregion=(0, 0, w * k, max(y * k, cv.winfo_height())))
         p["shown"], p["rects"] = shown, rects
         self._want_icons(shown)
 
@@ -1444,7 +1539,8 @@ class AppWindow(ctk.CTk):
     def _render_qr(self, info: dict):
         uri = f"dacx://{info['ip']}:{info['port']}?code={info['code']}"
         img = qrcode.make(uri, error_correction=qrcode.constants.ERROR_CORRECT_M, border=2)
-        img = img.convert("RGB").resize((128, 128), Image.NEAREST)
+        side = round(128 * self._k)
+        img = img.convert("RGB").resize((side, side), Image.NEAREST)
         ctk_img = ctk.CTkImage(img, size=(128, 128))
 
         def show():
@@ -1557,7 +1653,7 @@ class AppWindow(ctk.CTk):
         if c is None:
             colour = PHONE_COLOURS[len(self._cursors) % len(PHONE_COLOURS)]
             c = self._cursors[cid] = {"name": phone["name"], "colour": colour,
-                                     "image": ImageTk.PhotoImage(kf.cursor(phone["name"], colour)),
+                                     "image": ImageTk.PhotoImage(kf.cursor(phone["name"], colour, self._k)),
                                      "slot": None}
         c["slot"] = slot
         if slot is None:
