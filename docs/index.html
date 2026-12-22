@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dacx · your phone as a Stream Deck for your PC</title>
+<meta name="description" content="Dacx turns your phone into a wireless Stream Deck for your Windows PC. Media keys, a volume knob, Spotify, your apps and games, over your own WiFi. Free, no account.">
+<meta property="og:title" content="Dacx · your phone as a Stream Deck for your PC">
+<meta property="og:description" content="Media keys, a volume knob, Spotify, your apps and games, over your own WiFi. Free, no account.">
+<meta property="og:image" content="https://www.mosambiswas.com/Dacx/screens/deck_landscape.jpg">
+<meta name="theme-color" content="#0A0A0B">
+<link rel="icon" href="icon.png">
+<style>
+@font-face { font-family: "Anton"; src: url(fonts/Anton-Regular.ttf); font-display: swap; }
+@font-face { font-family: "JB"; src: url(fonts/JetBrainsMono-Regular.ttf); font-display: swap; }
+@font-face { font-family: "JB"; src: url(fonts/JetBrainsMono-Bold.ttf); font-weight: 700; font-display: swap; }
+
+:root {
+  --canvas: #0A0A0B; --key: #17171C; --line: #1C1C22; --text: #ECECF1; --muted: #7A7A86;
+  --ink: #111114; --orange: #FF5227; --yellow: #F2B630; --green: #6CCB86; --blue: #6AA8F5; --pink: #F07AB4;
+}
+* { box-sizing: border-box; margin: 0; }
+html { background: var(--canvas); color: var(--text); }
+body {
+  font: 15px/1.55 "Segoe UI", system-ui, sans-serif;
+  /* the canvas: a faint square grid, as in the app */
+  background-image: linear-gradient(var(--line) 1px, transparent 1px),
+                    linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  background-size: 32px 32px; background-position: -1px -1px;
+  min-height: 100vh;
+}
+a { color: inherit; }
+.mono { font-family: "JB", ui-monospace, monospace; letter-spacing: .04em; }
+.caps { font-family: "JB", ui-monospace, monospace; font-weight: 700; font-size: 11px;
+        letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+
+.page { max-width: 1180px; margin: 0 auto; padding: 28px 32px 48px; }
+header { display: flex; align-items: center; gap: 14px; }
+header svg { width: 30px; height: 30px; }
+header .caps { color: var(--text); }
+header .ver { margin-left: auto; }
+
+h1 { font-family: "Anton", Impact, sans-serif; font-weight: 400; text-transform: uppercase;
+     font-size: clamp(56px, 9.5vw, 132px); line-height: .92; margin: 64px 0 18px; }
+h1 em { font-style: normal; color: var(--orange); }
+.lede { max-width: 560px; color: var(--muted); font-size: 17px; }
+
+/* The two downloads are keys, and the selection box moves to the one you point at. */
+.deck { position: relative; display: grid; grid-template-columns: 1fr 1fr 220px; gap: 16px; margin: 56px 0 0; }
+.key { position: relative; display: flex; flex-direction: column; justify-content: space-between;
+       min-height: 230px; padding: 22px; border-radius: 22px; text-decoration: none;
+       color: var(--ink); outline: none; transition: transform .12s ease; }
+.key:active { transform: scale(.98); }
+.key.win { background: var(--orange); }
+.key.apk { background: var(--green); }
+.key .os { font-family: "Anton", Impact, sans-serif; font-size: 54px; line-height: 1; text-transform: uppercase; }
+.key .file { font-family: "JB", monospace; font-weight: 700; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; }
+.key svg { width: 44px; height: 44px; }
+.qr { display: flex; flex-direction: column; justify-content: space-between; padding: 18px;
+      border-radius: 22px; background: var(--yellow); color: var(--ink); }
+.qr img { width: 100%; aspect-ratio: 1; image-rendering: pixelated; }
+.qr .file { font-family: "JB", monospace; font-weight: 700; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; margin-top: 12px; }
+.sel { position: absolute; pointer-events: none; border: 1px solid var(--orange);
+       transition: left .22s cubic-bezier(.2,.8,.2,1), top .22s cubic-bezier(.2,.8,.2,1),
+                   width .22s cubic-bezier(.2,.8,.2,1), height .22s cubic-bezier(.2,.8,.2,1); }
+.sel i { position: absolute; width: 8px; height: 8px; background: var(--orange); }
+.sel i:nth-child(1) { left: -4px; top: -4px; } .sel i:nth-child(2) { right: -4px; top: -4px; }
+.sel i:nth-child(3) { left: -4px; bottom: -4px; } .sel i:nth-child(4) { right: -4px; bottom: -4px; }
+.sel b { position: absolute; left: -1px; top: calc(100% + 8px); background: var(--orange); color: var(--ink);
+         font: 700 11px "JB", monospace; letter-spacing: .1em; padding: 3px 7px; text-transform: uppercase; white-space: nowrap; }
+
+.steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin: 88px 0 0; }
+.note { background: var(--key); border: 1px solid var(--line); border-radius: 18px; padding: 20px 22px; }
+.note .n { font-family: "Anton", Impact, sans-serif; font-size: 40px; line-height: 1; color: var(--orange); }
+.note h2 { font-size: 17px; margin: 10px 0 6px; }
+.note p { color: var(--muted); font-size: 14px; }
+.note p b { color: var(--text); font-weight: 600; }
+
+.shots { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; margin: 88px 0 0; align-items: start; }
+.shots figure { background: var(--key); border: 1px solid var(--line); border-radius: 18px; padding: 10px; }
+.shots img { display: block; width: 100%; height: auto; border-radius: 10px; }
+.shots figcaption { margin: 10px 6px 2px; }
+
+.facts { display: flex; flex-wrap: wrap; gap: 10px 28px; margin: 56px 0 0; }
+footer { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 88px 0 0; padding-top: 20px; border-top: 1px solid var(--line); }
+footer .made { margin-left: auto; }
+
+@media (max-width: 900px) {
+  .deck { grid-template-columns: 1fr 1fr; }
+  .qr { display: none; }
+  .steps, .shots { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .page { padding: 20px 18px 40px; }
+  h1 { margin-top: 44px; }
+  .deck { grid-template-columns: 1fr; gap: 40px; }
+  .key { min-height: 170px; }
+  .key .os { font-size: 44px; }
+  footer .made { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) { .sel { transition: none; } }
+</style>
+</head>
+<body>
+<div class="page">
+  <header>
+    <svg viewBox="0 0 30 30" aria-hidden="true">
+      <rect x="1" y="1" width="12" height="12" rx="3" fill="#2A2A31"/>
+      <rect x="17" y="1" width="12" height="12" rx="3" fill="#FF5227"/>
+      <rect x="1" y="17" width="12" height="12" rx="3" fill="#2A2A31"/>
+      <rect x="17" y="17" width="12" height="12" rx="3" fill="#2A2A31"/>
+    </svg>
+    <span class="caps">Dacx</span>
+    <span class="caps ver">0.3.0 · Windows + Android</span>
+  </header>
+
+  <h1>Your phone is<br>the <em>deck.</em></h1>
+  <p class="lede">Dacx turns your phone into a wireless Stream Deck for your PC. Media keys, a volume knob, Spotify, your apps and games, all over your own WiFi. Free. No hardware, no cloud, no account.</p>
+
+  <div class="deck" id="deck">
+    <a class="key win" href="https://github.com/BiswasMosam/Dacx/releases/latest/download/Dacx.exe" data-tag="for your PC">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#111114" d="M2 4.5l8.2-1.1v7.9H2zM11.2 3.2L22 1.7v9.6H11.2zM2 12.7h8.2v7.9L2 19.5zM11.2 12.7H22v9.6l-10.8-1.5z"/></svg>
+      <div><div class="os">Windows</div><div class="file">Dacx.exe · 29 MB</div></div>
+    </a>
+    <a class="key apk" href="https://github.com/BiswasMosam/Dacx/releases/latest/download/Dacx.apk" data-tag="for your phone">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#111114" d="M6 9h12v8.5a1.5 1.5 0 0 1-1.5 1.5H15v3h-2v-3h-2v3H9v-3H7.5A1.5 1.5 0 0 1 6 17.5zM6.6 8a5.5 5.5 0 0 1 2.6-4l-1.1-1.8 .9-.5 1.1 1.8a5.6 5.6 0 0 1 3.8 0L15 1.7l.9.5L14.8 4a5.5 5.5 0 0 1 2.6 4zM10 5.4a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6zm4 0a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6zM3 9.5a1.5 1.5 0 0 1 3 0V15a1.5 1.5 0 0 1-3 0zm15 0a1.5 1.5 0 0 1 3 0V15a1.5 1.5 0 0 1-3 0z"/></svg>
+      <div><div class="os">Android</div><div class="file">Dacx.apk · 25 MB</div></div>
+    </a>
+    <div class="qr" aria-label="A QR code for the Android app">
+      <img src="apk-qr.svg" alt="QR code linking to Dacx.apk">
+      <div class="file">On your phone, scan for the app</div>
+    </div>
+    <div class="sel" id="sel" hidden><i></i><i></i><i></i><i></i><b></b></div>
+  </div>
+
+  <section class="steps">
+    <div class="note"><div class="n">1</div><h2>Run Dacx on your PC</h2>
+      <p>Nothing to install. Windows has not seen it before and says <b>Windows protected your PC</b>: press <b>More info</b>, then <b>Run anyway</b>. When the firewall asks, press <b>Allow</b>, or your phone can't reach it.</p></div>
+    <div class="note"><div class="n">2</div><h2>Install the app</h2>
+      <p>Open <b>Dacx.apk</b> on your Android phone and allow the install. Both devices go on the same WiFi.</p></div>
+    <div class="note"><div class="n">3</div><h2>Scan once</h2>
+      <p>Scan the QR code in the Dacx window, or type the code under it. From then on the phone finds your PC by itself, across restarts.</p></div>
+  </section>
+
+  <section class="shots">
+    <figure><img src="screens/deck_landscape.jpg" width="1600" height="720" loading="lazy"
+         alt="The deck on a phone held sideways: Media, Spotify, apps, PC keys and four coloured shortcut keys, edge to edge.">
+      <figcaption class="caps">The deck, on the phone</figcaption></figure>
+    <figure><img src="screens/pc_window.jpg" width="1120" height="660" loading="lazy"
+         alt="The Dacx window on the PC: the same deck, one key picked in an orange selection box, and a panel to set what it does.">
+      <figcaption class="caps">Filled in on the PC</figcaption></figure>
+  </section>
+
+  <div class="facts caps">
+    <span>Windows 10 or 11</span><span>Android 7 or newer</span><span>Same WiFi</span><span>Spotify needs Premium</span><span>MIT licence</span>
+  </div>
+
+  <footer class="caps">
+    <a href="https://github.com/BiswasMosam/Dacx">Source on GitHub</a>
+    <a href="https://github.com/BiswasMosam/Dacx/releases">Every release</a>
+    <span class="made">Made by <a href="https://www.mosambiswas.com">Mosam Biswas</a></span>
+  </footer>
+</div>
+
+<script>
+// The selection box sits on the download for this device, and follows the pointer.
+(() => {
+  const deck = document.getElementById("deck"), sel = document.getElementById("sel");
+  const keys = [...deck.querySelectorAll(".key")];
+  const mine = /Android/i.test(navigator.userAgent) ? keys[1] : keys[0];
+  let on = mine;
+  const place = k => {
+    on = k;
+    sel.hidden = false;
+    sel.style.left = k.offsetLeft - 6 + "px"; sel.style.top = k.offsetTop - 6 + "px";
+    sel.style.width = k.offsetWidth + 12 + "px"; sel.style.height = k.offsetHeight + 12 + "px";
+    sel.querySelector("b").textContent = k.dataset.tag;
+  };
+  keys.forEach(k => { k.addEventListener("pointerenter", () => place(k)); k.addEventListener("focus", () => place(k)); });
+  deck.addEventListener("pointerleave", () => place(mine));
+  addEventListener("resize", () => place(on));
+  document.fonts.ready.then(() => place(on));
+  place(mine);
+})();
+</script>
+</body>
+</html>

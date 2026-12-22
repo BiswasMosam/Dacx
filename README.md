@@ -65,10 +65,10 @@ Scrub the timeline, see the queue, set shuffle and repeat, or move the music to 
 
 ## Run it
 
-Both devices go on the same network. Download the two files from the [latest release](https://github.com/BiswasMosam/Dacx/releases/latest):
+Both devices go on the same network. Get the two files from the [download page](https://www.mosambiswas.com/Dacx/) or the [latest release](https://github.com/BiswasMosam/Dacx/releases/latest):
 
 1. **Dacx.exe** for Windows. Nothing to install: run it. Windows has not seen it before, so it says *Windows protected your PC*: press **More info**, then **Run anyway**. When the firewall asks, press **Allow**, or the phone cannot reach the PC.
-2. **Dacx-0.3.0.apk** for Android. Open it on the phone and allow the install.
+2. **Dacx.apk** for Android. Open it on the phone and allow the install.
 
 Open Dacx on the phone and scan the QR code in the Dacx window, or type the address and code under it. If the WiFi blinks, the phone reconnects by itself.
 
