@@ -460,3 +460,61 @@ class StartedBeforeTheWifi(WindowTest):
         self.until(shown, "the window kept the old address")
         self.until(lambda: self.qr.call_args.args[0].startswith("dacx://192.168.1.20:"),
                    "the QR code kept the old address")
+
+
+class ReadyMadeAndLinks(WindowTest):
+    """Ready-made keys and web pages, set up in the window (22 Dec 2026)."""
+    CHROME = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    app_decks = [{"id": "d1", "name": "Chrome", "apps": [CHROME],
+                  "slots": [shortcut("a", "Mine", CTRL, 0x54)]}]
+
+    def test_a_decks_panel_adds_the_keys_it_does_not_have_yet(self):
+        self.click_tab("Chrome")
+        self.button("Add 7 keys").invoke()          # Ctrl+T is on the deck already, as Mine
+        self.assertEqual(self.names("d1"), ["Mine", "Close tab", "Reopen tab", "Previous tab", "Next tab",
+                                            "Reload", "Back", "Forward"])
+        self.assertEqual(self.deck.slots("d1")[1]["app"], self.CHROME)
+        self.assertNotIn("Add 7 keys", [b.cget("text") for b in self.all(ctk.CTkButton)])
+
+    def test_any_one_of_them_goes_in_an_empty_slot(self):
+        self.click_tab("Chrome")
+        self.click(4)
+        self.button("Shortcut").invoke()
+        self.button("Bookmark").invoke()
+        self.assertEqual(self.deck.slots("d1")[4]["keys"], [CTRL, 0x44])
+
+    def test_a_new_deck_for_a_known_app_starts_full(self):
+        discord = r"C:\Users\x\AppData\Local\Discord\app-1.0\Discord.exe"
+        self.enterContext(mock.patch.object(AppWindow, "_open_programs", lambda w: [(discord, "Discord")]))
+        self.enterContext(mock.patch.object(apps, "icon_of", lambda *a: None))
+        self.click_tab("+ App deck")
+        self.live()
+        self.button("  Discord").invoke()
+        self.assertEqual(self.names(self.win._edit)[:2], ["Mute", "Deafen"])
+
+    def test_a_web_page_typed_on_a_browsers_deck_opens_in_that_browser(self):
+        self.click_tab("Chrome")
+        self.click(2)
+        self.button("Link").invoke()
+        entry = next(self.all(ctk.CTkEntry))
+        entry.insert(0, "not a page")
+        self.button("Save").invoke()
+        self.assertIn("isn't a web address", self.win._err.cget("text"))
+        self.assertEqual(self.names("d1"), ["Mine"])
+        entry.delete(0, "end")
+        entry.insert(0, "github.com")
+        self.button("Save").invoke()
+        key = self.deck.slots("d1")[2]
+        self.assertEqual((key["url"], key["label"], key["app"]), ("https://github.com", "Github", self.CHROME))
+
+    def test_another_page_renames_the_key_and_keeps_its_colour(self):
+        self.click_tab("Chrome")
+        self.deck.put(2, {"id": "l", "kind": "link", "url": "https://github.com", "label": "Code",
+                          "color": "blue"}, deck="d1")
+        self.click(2)
+        entry = next(self.all(ctk.CTkEntry))
+        entry.delete(0, "end")
+        entry.insert(0, "youtube.com")
+        self.button("Save").invoke()
+        key = self.deck.slots("d1")[2]
+        self.assertEqual((key["label"], key["color"], key["id"]), ("Youtube", "blue", "l"))

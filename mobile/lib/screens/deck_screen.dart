@@ -14,6 +14,56 @@ import '../widgets/side_rail.dart';
 import '../widgets/volume_knob.dart';
 import 'media_screen.dart';
 import 'spotify_screen.dart';
+import 'trackpad_screen.dart';
+
+/// A ready-made shortcut's picture, by the name the PC gives it
+/// (deck.SHORTCUT_GLYPHS; keyface.py draws the same ones in the PC window).
+const _shortcutGlyphs = <String, IconData>{
+  'add': Icons.add_rounded,
+  'close': Icons.close_rounded,
+  'undo': Icons.undo_rounded,
+  'back': Icons.arrow_back_rounded,
+  'forward': Icons.arrow_forward_rounded,
+  'prev': Icons.skip_previous_rounded,
+  'next': Icons.skip_next_rounded,
+  'reload': Icons.refresh_rounded,
+  'search': Icons.search_rounded,
+  'star': Icons.star_outline_rounded,
+  'download': Icons.download_rounded,
+  'upload': Icons.upload_rounded,
+  'globe': Icons.public_rounded,
+  'private': Icons.visibility_off_outlined,
+  'full': Icons.open_in_full_rounded,
+  'mic': Icons.mic_none_rounded,
+  'headset': Icons.headset_mic_outlined,
+  'call': Icons.call_outlined,
+  'up': Icons.keyboard_arrow_up_rounded,
+  'down': Icons.keyboard_arrow_down_rounded,
+  'emoji': Icons.sentiment_satisfied_rounded,
+  'pin': Icons.push_pin_outlined,
+  'keyboard': Icons.keyboard_outlined,
+  'play': Icons.play_arrow_rounded,
+  'stop': Icons.stop_rounded,
+  'heart': Icons.favorite_border_rounded,
+  'shuffle': Icons.shuffle_rounded,
+  'repeat': Icons.repeat_rounded,
+  'queue': Icons.queue_music_rounded,
+  'vol_down': Icons.volume_down_rounded,
+  'vol_up': Icons.volume_up_rounded,
+  'record': Icons.radio_button_checked_rounded,
+  'stream': Icons.sensors_rounded,
+  'leave': Icons.call_end_outlined,
+  'scene': Icons.photo_library_outlined,
+  'save': Icons.save_outlined,
+  'video': Icons.videocam_outlined,
+  'share': Icons.screen_share_outlined,
+  'terminal': Icons.terminal_rounded,
+  'code': Icons.code_rounded,
+  'sidebar': Icons.view_sidebar_outlined,
+  'split': Icons.splitscreen_rounded,
+  'folder': Icons.create_new_folder_outlined,
+  'inbox': Icons.mail_outline_rounded,
+};
 
 /// The home screen: keys edge to edge, like a Stream Deck, on a canvas grid.
 /// The keys are the PC's deck (deck.json, edited in the PC window); the phone
@@ -75,6 +125,12 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
 
   static const _gap = 10.0;
 
+  /// A second tap on an app's key within this long closes the app. The first
+  /// one is sent at once all the same, so opening never waits to find out.
+  static const _twice = Duration(milliseconds: 350);
+  String? _tapped;
+  final _sinceTap = Stopwatch();
+
   @override
   void initState() {
     super.initState();
@@ -104,6 +160,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
 
   Future<void> _fetch() async {
     if (!_link.online) return;
+    // The app a first tap brought forward may have a deck of its own: it waits
+    // until a second tap could no longer land on one of its keys.
+    if (_tapped != null && _sinceTap.elapsed < _twice) await Future<void>.delayed(_twice - _sinceTap.elapsed);
+    if (!mounted) return;
     final was = _store.deck.deckId;
     final changed = await _store.refresh(cols: _grid.cols, rows: _grid.rows);
     if (changed && mounted) {
@@ -193,14 +253,35 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     if (k.kind == 'page') {
       // The page opens here; the PC is told only so its window shows the press.
       unawaited(_link.send('press', {'keyId': k.id}).then((_) {}, onError: (_) {}));
-      await _go(k.page == 'spotify' ? const SpotifyScreen() : const MediaScreen());
+      await _go(switch (k.page) {
+        'spotify' => const SpotifyScreen(),
+        'trackpad' => const TrackpadScreen(),
+        _ => const MediaScreen(),
+      });
       return;
     }
+    final twice = k.kind == 'app' && _tapped == k.id && _sinceTap.elapsed < _twice;
+    _tapped = k.kind == 'app' && !twice ? k.id : null;
+    _sinceTap
+      ..reset()
+      ..start();
     try {
-      final r = await _link.send('press', {'keyId': k.id});
+      final r = await _link.send('press', {'keyId': k.id, if (twice) 'twice': true});
       if (r['micMuted'] is bool && mounted) setState(() => _micMuted[k.id] = r['micMuted'] as bool);
       if (k.isLive) unawaited(_livePoll.now()); // the sound moved: show where
 
+    } on DeckError catch (e) {
+      if (mounted) _say(e.message);
+    }
+  }
+
+  /// To the main deck from an app's, or back to it.
+  Future<void> _switch() async {
+    final to = _store.deck.switchTo;
+    if (to == null) return;
+    try {
+      await _link.send('deck', {'action': 'show', 'deck': to.id});
+      unawaited(_poll.now());
     } on DeckError catch (e) {
       if (mounted) _say(e.message);
     }
@@ -246,6 +327,18 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     final link = LinkScope.of(context);
     final online = link.online;
     _watchLink(online);
+    final away = _store.deck.switchTo?.id == 'main';
+    return PopScope(
+      // Android's own back goes to the main deck first, then out of the app.
+      canPop: !away,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped) _switch();
+      },
+      child: _page(link, online),
+    );
+  }
+
+  Widget _page(DeckLink link, bool online) {
     return Scaffold(
       backgroundColor: Note.canvas,
       body: GridCanvas(
@@ -291,6 +384,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   Widget _gridOf(Size size) {
     final grid = _grid = deckGrid(size, gap: _gap);
     final slots = _store.deck.slots;
+    final way = _store.deck.switchCell(grid.cols * grid.rows);
     return Column(
       children: [
         for (var r = 0; r < grid.rows; r++) ...[
@@ -303,7 +397,9 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                   Expanded(
                     child: _bootIn(
                       r * grid.cols + c,
-                      _slot(r * grid.cols + c < slots.length ? slots[r * grid.cols + c] : null),
+                      r * grid.cols + c == way
+                          ? _switchKey()
+                          : _slot(r * grid.cols + c < slots.length ? slots[r * grid.cols + c] : null),
                     ),
                   ),
                 ],
@@ -314,6 +410,14 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
       ],
     );
   }
+
+  Widget _switchKey() => DeckKey(
+    onTap: _switch,
+    child: NoteFace(
+      label: _store.deck.switchTo!.name,
+      icon: const _Glyph(Icons.grid_view_rounded, color: Deck.text, scale: 0.5),
+    ),
+  );
 
   Widget _slot(KeySpec? k) {
     if (k == null) {
@@ -329,6 +433,12 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     switch (k.kind) {
       case 'page' when k.page == 'spotify':
         return _SpotifyKey(status: _sp, onTap: () => _press(k));
+      case 'page' when k.page == 'trackpad':
+        return DeckKey(
+          face: face,
+          onTap: () => _press(k),
+          child: NoteFace(label: k.label, color: ink, icon: _TrackpadGlyph(ink)),
+        );
       case 'page':
         return DeckKey(
           face: face ?? const BoxDecoration(color: Deck.brand),
@@ -368,7 +478,9 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
           child: NoteFace(
             label: k.label == k.combo ? 'SHORTCUT' : k.label,
             color: ink,
-            icon: _Combo(k.combo ?? '', color: ink),
+            icon: _shortcutGlyphs[k.glyph] == null
+                ? _Combo(k.combo ?? '', color: ink)
+                : _Glyph(_shortcutGlyphs[k.glyph]!, color: ink),
           ),
         );
       case 'steps':
@@ -404,7 +516,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
             icon: _Glyph(_pcIcon(k.action, muted), color: ink),
           ),
         );
-      case 'app':
+      case 'app' || 'link':
         final png = k.icon == null ? null : _store.icons[k.icon];
         return DeckKey(
           face: face,
@@ -428,6 +540,8 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
                         );
                       },
                     )
+                  : k.kind == 'link'
+                  ? _Glyph(Icons.public_rounded, color: ink)
                   : _Letter(k.label, color: ink),
             ),
           ),
@@ -574,14 +688,49 @@ class LiveFace extends StatelessWidget {
 }
 
 class _Glyph extends StatelessWidget {
-  const _Glyph(this.icon, {required this.color});
+  const _Glyph(this.icon, {required this.color, this.scale = 0.62});
   final IconData icon;
+  final double scale;
   final Color color;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) => Icon(icon, color: color, size: box.biggest.shortestSide * 0.62),
+    builder: (context, box) => Icon(icon, color: color, size: box.biggest.shortestSide * scale),
   );
+}
+
+/// A trackpad and its two buttons, drawn in line like the icons beside it.
+class _TrackpadGlyph extends StatelessWidget {
+  const _TrackpadGlyph(this.color);
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final s = box.biggest.shortestSide * 0.56;
+      return CustomPaint(size: Size(s, s * 0.74), painter: _TrackpadPainter(color));
+    },
+  );
+}
+
+class _TrackpadPainter extends CustomPainter {
+  _TrackpadPainter(this.color);
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final line = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w * 0.075;
+    canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(w * 0.12)), line);
+    canvas.drawLine(Offset(0, h * 0.66), Offset(w, h * 0.66), line);
+    canvas.drawLine(Offset(w / 2, h * 0.66), Offset(w / 2, h), line);
+  }
+
+  @override
+  bool shouldRepaint(_TrackpadPainter old) => old.color != color;
 }
 
 /// An app with no icon to show yet: its first letter, big and condensed.

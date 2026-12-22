@@ -36,7 +36,7 @@ class StartingDeck(PhoneTest):
         deck = self.ask(ws, "deck", action="get")
         labels = [k["label"] for k in deck["slots"]]
         self.assertEqual(labels, ["Media", "Spotify", "Chrome", "VS Code", "Explorer",
-                                  "Mute mic", "Screenshot", "Brightness", "Lock"])
+                                  "Mute mic", "Screenshot", "Brightness", "Lock", "Trackpad"])
 
     def test_the_phone_is_never_told_a_path(self):
         # It could only ever send back what it was told; it is told ids.

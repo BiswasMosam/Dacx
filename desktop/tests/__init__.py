@@ -51,6 +51,7 @@ import spotipy.oauth2  # noqa: E402
 
 import dacx.actions as actions  # noqa: E402
 import dacx.apps as apps  # noqa: E402
+import dacx.favicon as favicon  # noqa: E402
 import dacx.keys as keys  # noqa: E402
 import dacx.live as live  # noqa: E402
 import dacx.media_ctrl as media_ctrl  # noqa: E402
@@ -86,6 +87,8 @@ def _install():
         # ones would pass or fail with whatever is open on this PC.
         mock.patch.object(keys, "top_windows", _trap("looked at the PC's windows")),
         mock.patch.object(keys, "front_program", _trap("looked at the window in front")),
+        mock.patch.object(keys, "default_browser", _trap("asked for the default browser")),
+        mock.patch.object(favicon, "_get", _trap("asked a web page for its icon")),
         # The Start menu's apps and their icons: read-only, but what this PC
         # has installed must not decide a test.
         mock.patch.object(actions, "_list_outputs", _trap("read the sound outputs")),
@@ -108,6 +111,7 @@ def _install():
         user32 = ctypes.windll.user32
         traps += [
             mock.patch.object(user32, "keybd_event", _trap("pressed a key"), create=True),
+            mock.patch.object(user32, "mouse_event", _trap("moved the mouse"), create=True),
             mock.patch.object(user32, "SendInput", _trap("pressed a key"), create=True),
             mock.patch.object(user32, "SetForegroundWindow", _trap("brought a window forward")),
             mock.patch.object(user32, "BringWindowToTop", _trap("brought a window forward")),

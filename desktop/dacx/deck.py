@@ -25,12 +25,21 @@ import uuid
 from typing import Callable, Optional
 
 from .actions import default_apps, find_program
+from .favicon import clean_url, site_name
 from .live import READINGS
 
-PAGES = {"media": "Media", "spotify": "Spotify"}
+PAGES = {"media": "Media", "spotify": "Spotify", "trackpad": "Trackpad"}
 PC_ACTIONS = {"mute_mic": "Mute mic", "screenshot": "Screenshot",
               "lock": "Lock", "screen_off": "Screen off", "sound_out": "Sound output"}
-KINDS = ("page", "app", "pc", "shortcut", "brightness", "live", "steps")
+KINDS = ("page", "app", "pc", "shortcut", "brightness", "live", "steps", "link")
+# What a shortcut key can draw in place of its combination (keyface.py, and
+# deck_screen.dart on the phone).
+SHORTCUT_GLYPHS = frozenset((
+    "add", "close", "undo", "back", "forward", "prev", "next", "reload", "search", "star",
+    "download", "upload", "globe", "private", "full", "mic", "headset", "call", "up", "down",
+    "emoji", "pin", "keyboard", "play", "stop", "heart", "shuffle", "repeat", "queue", "vol_down",
+    "vol_up", "record", "stream", "leave", "scene", "save", "video", "share", "terminal", "code",
+    "sidebar", "split", "folder", "inbox"))
 # A Steps key (Dacx-plan E3): up to 8 steps, run in order on one press. The
 # waits stay under the phone's 8 s wait for an answer, so it hears how it went.
 STEP_KINDS = ("app", "pc", "shortcut", "wait")
@@ -101,6 +110,7 @@ def starting_deck(apps: Optional[list] = None) -> list:
         {"id": "shot", "kind": "pc", "action": "screenshot", "label": "Screenshot", "color": "plain"},
         {"id": "bright", "kind": "brightness", "label": "Brightness", "color": "plain"},
         {"id": "lock", "kind": "pc", "action": "lock", "label": "Lock", "color": "plain"},
+        {"id": "trackpad", "kind": "page", "page": "trackpad", "label": "Trackpad", "color": "plain"},
     ]
 
 
@@ -158,6 +168,17 @@ def clean_key(k) -> dict:
         mods = list(dict.fromkeys(v for v in keys if v in MODIFIERS))
         out["keys"] = mods + mains
         out["label"] = label or combo_text(out["keys"])
+        # A ready-made key's (ready.py): its picture, and the app it is for.
+        if k.get("glyph") in SHORTCUT_GLYPHS:
+            out["glyph"] = k["glyph"]
+        if isinstance(k.get("app"), str) and 0 < len(k["app"].strip()) < 500:
+            out["app"] = k["app"].strip()
+    elif kind == "link":
+        out["url"] = clean_url(k.get("url"))
+        # The browser it opens in; without one, the PC's own choice.
+        if isinstance(k.get("app"), str) and 0 < len(k["app"].strip()) < 500:
+            out["app"] = k["app"].strip()
+        out["label"] = label or site_name(out["url"])[:24]
     elif kind == "brightness":
         out["label"] = label or "Brightness"
     elif kind == "live":
@@ -191,6 +212,20 @@ def clean_step(s) -> dict:
     return step
 
 
+def icon_token(text: str) -> str:
+    return hashlib.sha1(text.encode()).hexdigest()[:12]
+
+
+def switch_cell(slots: list, cells: int) -> int:
+    """Where an app deck's Main key goes in a grid of so many cells: the last
+    one, or the last empty one, or over the last key when none is empty. The
+    phone works it out the same way (deck_screen.dart)."""
+    for i in range(cells - 1, -1, -1):
+        if i >= len(slots) or slots[i] is None:
+            return i
+    return cells - 1
+
+
 def public_key(k: dict) -> dict:
     """What the phone is told about a key: enough to draw it, never a path or
     a combination to send back."""
@@ -205,9 +240,13 @@ def public_key(k: dict) -> dict:
         out["count"] = len(k["steps"])      # what each step does stays on the PC
     elif k["kind"] == "shortcut":
         out["combo"] = combo_text(k["keys"])
+        if k.get("glyph"):
+            out["glyph"] = k["glyph"]
+    elif k["kind"] == "link":
+        out["icon"] = icon_token(k["url"])     # the address stays on the PC
     elif k["kind"] == "app":
         # The phone caches icons by this token; a new program is a new token.
-        out["icon"] = hashlib.sha1(k["path"].lower().encode()).hexdigest()[:12]
+        out["icon"] = icon_token(k["path"].lower())
         out["missing"] = find_program(k["path"]) is None
     return out
 
@@ -219,6 +258,9 @@ class Deck:
         self._slots, self._decks = self._load(user_data)
         # The deck the phones are shown: the main one, or an app deck's id.
         self.active = MAIN
+        # The app deck left for the main one from the phone, while its program
+        # is still in front: it doesn't come back by itself until that changes.
+        self._left: Optional[str] = None
         # The grid of the phone that last asked, so the PC window can show
         # the deck as that phone lays it out.
         self.phone_grid: tuple[int, int] = (6, 3)
@@ -304,6 +346,10 @@ class Deck:
             json.dump({"v": 1, "slots": slots, "decks": decks}, f, indent=2)
         os.replace(tmp, self._path)
 
+    def tell(self):
+        """Has the phones ask again: an icon arrived."""
+        self._changed()
+
     def _changed(self):
         if self.on_changed:
             self.on_changed()
@@ -361,9 +407,14 @@ class Deck:
         with self._lock:
             name = next((d["name"] for d in self._decks if d["id"] == self.active), None)
             deck = {"id": self.active if name else MAIN, "name": name or "Main"}
+            # The deck the phone can go to by itself: the main one from an app
+            # deck, and back again.
+            back = next((d["name"] for d in self._decks if d["id"] == self._left), None)
+            switch = ({"id": MAIN, "name": "Main"} if name else
+                      {"id": self._left, "name": back} if back else None)
         slots = [public_key(k) if k else None for k in self.shown()]
-        rev = hashlib.sha1(json.dumps([deck, slots], sort_keys=True).encode()).hexdigest()[:12]
-        return {"rev": rev, "deck": deck, "slots": slots}
+        rev = hashlib.sha1(json.dumps([deck, switch, slots], sort_keys=True).encode()).hexdigest()[:12]
+        return {"rev": rev, "deck": deck, "switch": switch, "slots": slots}
 
     # ── Which deck the phones are shown ───────────────────────────────────────
 
@@ -376,14 +427,37 @@ class Deck:
         return MAIN
 
     def show(self, deck: str):
-        """Shows the phones this deck; they are told only if it changed."""
+        """The program in front has this deck: shows it to the phones, who are
+        told only if something changed. A deck the phone left stays left until
+        another program has been in front."""
         with self._lock:
             if deck != MAIN and not any(d["id"] == deck for d in self._decks):
                 deck = MAIN
-            if deck == self.active:
+            if self._left and deck == self._left:
                 return
+            if deck == self.active and not self._left:
+                return
+            self._left = None
             self.active = deck
         self._changed()
+
+    def switch(self, deck):
+        """The phone's own move: to the main deck, or back to the one it left."""
+        with self._lock:
+            if deck == self.active:
+                return
+            if deck == MAIN:
+                self._left, self.active = self.active, MAIN
+            elif deck and deck == self._left:
+                self._left, self.active = None, deck
+            else:
+                raise ValueError("That deck's app isn't in front on your PC")
+        self._changed()
+
+    def back_to(self, program: str):
+        """An app's key was pressed: its deck, if the phone had left it, returns."""
+        if self._left and self.deck_for(program) == self._left:
+            self.switch(self._left)
 
     # ── Changing ──────────────────────────────────────────────────────────────
 
@@ -430,6 +504,20 @@ class Deck:
         slots[src], slots[dst] = slots[dst], slots[src]
         self.set_slots(slots, deck)
 
+    def add_keys(self, new: list, deck: str) -> int:
+        """Puts keys in the first empty slots. Returns how many."""
+        slots = self.slots(deck)
+        added = 0
+        for k in new:
+            i = next((i for i, s in enumerate(slots) if s is None), len(slots))
+            if i >= MAX_SLOTS:
+                break
+            slots[i:i + 1] = [clean_key(k)]
+            added += 1
+        if added:
+            self.set_slots(slots, deck)
+        return added
+
     def add_deck(self, name: str, program: str) -> str:
         """A new, empty deck that follows one program. Returns its id."""
         with self._lock:
@@ -459,7 +547,7 @@ class Deck:
                                "apps": d["apps"] if apps is None else apps})
             d.update(meta)
             self._save(self._slots, self._decks)
-            shown = deck == self.active and name is not None
+            shown = deck in (self.active, self._left) and name is not None
         if shown:
             self._changed()             # the phone shows the deck's name
 
@@ -467,9 +555,9 @@ class Deck:
         with self._lock:
             self._decks = [d for d in self._decks if d["id"] != deck]
             self._save(self._slots, self._decks)
-            was_shown = deck == self.active
+            was_shown = deck in (self.active, self._left)
             if was_shown:
-                self.active = MAIN
+                self.active, self._left = MAIN, None
         if was_shown:
             self._changed()
 

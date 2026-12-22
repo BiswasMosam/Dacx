@@ -27,11 +27,23 @@ The whole screen is keys, edge to edge. Turn the phone and the grid rearranges i
 
 Keys show what is happening on the PC: Media lights up while something plays, and Spotify wears the current album art.
 
-You fill the deck on the PC. Click a slot in the Dacx window and choose what it does: open an app or a game, picked by its icon from everything in your Start menu (or brought to the front if it is open already), mute the mic, take a screenshot, lock the PC, turn the screen off, press any key combination you record, turn the brightness, move the sound to the next speaker or headset, or show a live reading: GPU temperature and load, CPU, memory or the clock, read every two seconds. A Steps key runs several of these in order with waits between, up to eight in all. Give an app or a game its own deck, and the phone switches to it whenever that program is in front. Drag a key to move it. The phone changes the moment you do.
+You fill the deck on the PC. Click a slot in the Dacx window and choose what it does: open an app or a game, picked by its icon from everything in your Start menu (or brought to the front if it is open already), mute the mic, take a screenshot, lock the PC, turn the screen off, press any key combination you record, turn the brightness, move the sound to the next speaker or headset, or show a live reading: GPU temperature and load, CPU, memory or the clock, read every two seconds. A Steps key runs several of these in order with waits between, up to eight in all. Tap an app's key twice and that app closes. Drag a key to move it. The phone changes the moment you do.
 
 <p align="center">
   <img src="docs/screens/pc_window.jpg" width="100%" alt="The Dacx window on the PC: the same deck laid out 7 by 3, the Copy key picked in an orange selection box, and a side panel to set what it does, its keys, label and colour.">
 </p>
+
+## A deck for each app
+
+Give an app or a game its own deck, and the phone switches to it whenever that program is in front. A Main key takes you back to your main deck, and the way in again waits in the same place.
+
+For common apps the deck starts filled. Chrome gets new tab, close tab, reopen tab, back, forward and reload; OBS gets scenes, record and mute. Ready so far: Chrome, Edge, Brave, Firefox, Opera, Vivaldi, Discord, Spotify, OBS, VS Code, VLC, Zoom, Teams, Slack, File Explorer, Terminal, PowerPoint and Photoshop. Change any key as you like. OBS has no shortcuts of its own, so its keys need setting once in OBS, under Settings, Hotkeys.
+
+A Link key opens a page you saved, and wears that site's icon.
+
+## The trackpad
+
+The Trackpad key turns the phone into one. One finger moves the pointer and a tap clicks. Two fingers scroll, or tap for a right click; three tap for a middle click. Hold, then move, to drag. Left and right buttons run along the bottom.
 
 ## The knob
 
@@ -97,7 +109,7 @@ flutter build apk --release --split-per-abi
 
 ## Privacy
 
-Your taps go from your phone to your PC and nowhere else. The only outside service is Spotify, and only if you link it. No accounts, no tracking. Use it on a WiFi you trust.
+Your taps go from your phone to your PC and nowhere else. Two things reach outside, and only if you use them: Spotify, once you link it, and a Link key, whose icon your PC asks that site for. No accounts, no tracking. Use it on a WiFi you trust.
 
 ## Look inside
 

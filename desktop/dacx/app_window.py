@@ -32,7 +32,9 @@ from PIL import Image, ImageTk
 
 from . import apps
 from . import keyface as kf
-from .deck import MAIN, PAGES, PC_ACTIONS, MODIFIERS, MAX_STEPS, combo_text
+from . import ready
+from .favicon import clean_url
+from .deck import MAIN, PAGES, PC_ACTIONS, MODIFIERS, MAX_STEPS, combo_text, switch_cell
 from .live import READINGS
 
 if TYPE_CHECKING:
@@ -59,7 +61,7 @@ UI       = "Segoe UI"
 
 ICON = os.path.join(os.path.dirname(__file__), "assets", "dacx.ico")
 PHONE_COLOURS = ("yellow", "pink", "blue", "green")
-KINDS = [("App", "app"), ("PC", "pc"), ("Shortcut", "shortcut"),
+KINDS = [("App", "app"), ("Link", "link"), ("Shortcut", "shortcut"), ("PC", "pc"),
          ("Brightness", "brightness"), ("Live", "live"), ("Steps", "steps"), ("Page", "page")]
 # The lengths a wait in a Steps key steps through with its - and + buttons.
 WAITS = (100, 250, 500, 1000, 1500, 2000, 3000, 4000, 5000)
@@ -106,6 +108,7 @@ class AppWindow(ctk.CTk):
         self._spotify = spotify
         self._deck    = deck
         self._keys    = keys
+        keys.on_icon = lambda: self._on_tk(self._draw)      # a web page's icon came
 
         self.title("Dacx")
         _use_dacx_icon(self)
@@ -423,10 +426,16 @@ class AppWindow(ctk.CTk):
             if sig not in self._images:
                 self._images[sig] = ImageTk.PhotoImage(kf.empty_slot(size, hover, px))
             return self._images[sig]
+        if key["kind"] == "switch":
+            sig = ("switch", size, hover)
+            if sig not in self._images:
+                self._images[sig] = ImageTk.PhotoImage(kf.render(key, size, px=px))
+            return self._images[sig]
         from .deck import public_key
         pub = public_key(key)
         muted = self._mic_muted.get(key["id"], False)
-        icon = self._app_key_icon(key) if key["kind"] == "app" else None
+        icon = (self._app_key_icon(key) if key["kind"] == "app" else
+                self._keys.icon(key) if key["kind"] == "link" else None)
         reading = self._live.get(key["id"])
         sig = (repr(sorted(pub.items())), size, muted, bool(icon), repr(reading))
         if sig not in self._images:
@@ -474,14 +483,20 @@ class AppWindow(ctk.CTk):
                        text=f"as {who} lays it out" if who else "as your phone lays it out")
 
         self._rects = []
+        # An app deck's way back to the main one, where the phone puts it.
+        home = switch_cell(slots, cols * rows) if self._edit != MAIN else None
         for i in range(cols * rows):
             x, y = x0 + (i % cols) * (size + gap), y0 + (i // cols) * (size + gap)
             self._rects.append((x, y, size))
             key = slots[i] if i < len(slots) else None
+            if i == home:
+                key = {"kind": "switch", "label": "Main"}
             img = self._key_image(key, size, hover=(i == self._hover and not self._dragging))
             cv.create_image(x, y, image=img, anchor="nw")
 
         hidden = sum(1 for k in slots[cols * rows:] if k)
+        if home is not None and home < len(slots) and slots[home]:
+            hidden += 1                     # under the Main key
         if hidden:
             cv.create_text(x0, y0 + fh + 22, anchor="nw", font=self._mono(9), fill=kf.WARN,
                            text=f"{hidden} more key{'s' if hidden > 1 else ''} past the last slot "
@@ -509,7 +524,7 @@ class AppWindow(ctk.CTk):
         key = slots[self._sel] if self._sel < len(slots) else None
         if not key:
             return "EMPTY"
-        return {"app": "APP", "pc": "PC", "shortcut": "SHORTCUT", "live": "LIVE", "steps": "STEPS",
+        return {"app": "APP", "pc": "PC", "shortcut": "SHORTCUT", "live": "LIVE", "steps": "STEPS", "link": "LINK",
                 "brightness": "BRIGHTNESS", "page": "PAGE"}.get(key["kind"], "KEY")
 
     def _selection(self, slot: int, color: str, tag: Optional[str] = None):
@@ -745,6 +760,7 @@ class AppWindow(ctk.CTk):
                       hover_color=LINE, text_color=TEXT, font=(UI, 11),
                       command=lambda: self._show_program_picker(deck_id)).pack(fill="x", pady=(4, 0))
 
+        self._ready_row(b, deck_id)
         self._err = ctk.CTkLabel(b, text="", font=(UI, 11), text_color=DANGER, anchor="w",
                                  wraplength=280, justify="left")
         self._err.pack(fill="x", pady=(8, 0))
@@ -768,6 +784,28 @@ class AppWindow(ctk.CTk):
                           command=lambda: self._delete_deck(deck_id)).pack(side="right", padx=(0, 6))
         ctk.CTkButton(bottom, text="Delete deck", width=100, height=28, corner_radius=4, fg_color=FIELD,
                       hover_color=DANGER, text_color=MUTED, font=(UI, 11), command=ask).pack(side="left")
+
+    def _ready_row(self, b, deck_id: str):
+        """Ready-made keys on a deck's panel: puts on the ones it doesn't have."""
+        found = self._ready()
+        if not found:
+            return
+        app, path = found
+        have = [tuple(k["keys"]) for k in self._slots() if k and k["kind"] == "shortcut"]
+        new = [ready.key_of(app, r, path) for r in app.keys if r.first and r.keys not in have]
+        if new or app.note:
+            _caps(b, f"{app.name}'s own keys").pack(fill="x", pady=(18, 0))
+        if new:
+            def add():
+                self._deck.add_keys(new, deck_id)
+                self._show_deck_panel(deck_id)
+                self._draw()
+            ctk.CTkButton(b, text=f"Add {len(new)} key{'s' if len(new) > 1 else ''}", height=30,
+                          corner_radius=4, fg_color=FIELD, hover_color=LINE, text_color=TEXT,
+                          font=(UI, 11), command=add).pack(fill="x", pady=(6, 0))
+        if app.note:
+            ctk.CTkLabel(b, text=app.note, font=(UI, 11), text_color=MUTED, anchor="w",
+                         justify="left", wraplength=280).pack(fill="x", pady=(6, 0))
 
     def _edit_apps(self, deck_id: str, apps_: list):
         try:
@@ -870,6 +908,10 @@ class AppWindow(ctk.CTk):
             try:
                 if deck_id is None:
                     self._edit = self._deck.add_deck(name, path)
+                    app = ready.app_for(path)
+                    if app:                 # a known app's deck starts full
+                        self._deck.add_keys([ready.key_of(app, r, path) for r in app.keys if r.first],
+                                            self._edit)
                 else:
                     have = next(d["apps"] for d in self._deck.decks() if d["id"] == deck_id)
                     self._deck.edit_deck(deck_id, apps=have + [path])
@@ -907,14 +949,14 @@ class AppWindow(ctk.CTk):
     # ── Panel: the selected slot ──────────────────────────────────────────────
 
     def _kind_wall(self, parent, slot: int, kind: Optional[str]):
-        """The kinds laid like bricks: a row of four, then three set half a
-        brick in, with a thin gap for mortar. Every brick is two of eight
-        equal columns wide."""
+        """The kinds laid like bricks: three, two set half a brick in, three,
+        with a thin gap for mortar. Every brick is two of six equal columns
+        wide."""
         wall = ctk.CTkFrame(parent, fg_color="transparent")
-        for c in range(8):
+        for c in range(6):
             wall.grid_columnconfigure(c, weight=1, uniform="brick")
         for i, (name, value) in enumerate(KINDS):
-            row, col = (0, 2 * i) if i < 4 else (1, 2 * (i - 4) + 1)
+            row, col = ((0, 0), (0, 2), (0, 4), (1, 1), (1, 3), (2, 0), (2, 2), (2, 4))[i]
             on = value == kind
             ctk.CTkButton(
                 wall, text=name, font=(UI, 11), height=30, corner_radius=4,
@@ -958,6 +1000,10 @@ class AppWindow(ctk.CTk):
                                 [(v, k) for k, v in PAGES.items()], {"kind": "page"})
         elif kind == "shortcut":
             self._shortcut_fields(area, slot, same)
+            if not same:
+                self._ready_fields(area, slot)
+        elif kind == "link":
+            self._link_fields(area, slot, same)
         elif kind == "live":
             self._choice_fields(area, slot, same, "reading",
                                 [(v, k) for k, v in READINGS.items()], {"kind": "live"})
@@ -984,6 +1030,64 @@ class AppWindow(ctk.CTk):
         self._err = ctk.CTkLabel(b, text="", font=(MONO, 10), text_color=kf.WARN,
                                  anchor="w", justify="left", wraplength=290)
         self._err.pack(fill="x", pady=(10, 0))
+
+    def _ready(self) -> Optional[tuple]:
+        """(app, its path) when the deck being edited follows an app with
+        ready-made keys."""
+        d = next((d for d in self._deck.decks() if d["id"] == self._edit), None)
+        return ready.for_programs(d["apps"]) if d else None
+
+    def _ready_fields(self, area, slot: int):
+        """The deck's app's own shortcuts, one click each."""
+        found = self._ready()
+        if not found:
+            return
+        app, path = found
+        area.pack_configure(fill="both", expand=True)
+        _caps(area, f"Or one of {app.name}'s").pack(fill="x", pady=(18, 6))
+        holder = ctk.CTkScrollableFrame(area, fg_color="transparent", height=150)
+        holder.pack(fill="both", expand=True)
+        holder._scrollbar.configure(height=150)
+        holder.columnconfigure((0, 1), weight=1, uniform="ready")
+        for i, r in enumerate(app.keys):
+            ctk.CTkButton(holder, text=r.label, height=32, corner_radius=4, fg_color=FIELD,
+                          hover_color=LINE, text_color=TEXT, font=(UI, 11),
+                          command=lambda r=r: self._apply(slot, ready.key_of(app, r, path))
+                          ).grid(row=i // 2, column=i % 2, sticky="ew", padx=(0, 6), pady=(0, 6))
+
+    def _link_fields(self, area, slot: int, key: Optional[dict]):
+        """The Link key: a web page, with the page's own icon. On a browser's
+        deck it opens in that browser, elsewhere in the PC's own choice."""
+        _caps(area, "Web page").pack(fill="x")
+        row = ctk.CTkFrame(area, fg_color="transparent")
+        row.pack(fill="x", pady=(6, 0))
+        entry = ctk.CTkEntry(row, height=32, corner_radius=4, fg_color=FIELD, border_color=LINE,
+                             text_color=TEXT, font=(UI, 12), placeholder_text="github.com")
+        if key:
+            entry.insert(0, key["url"])
+        entry.pack(side="left", fill="x", expand=True)
+
+        def save(_e=None):
+            now = self._now(slot, key)
+            try:
+                url = clean_url(entry.get())
+            except ValueError as e:
+                self._error(str(e))
+                return
+            new = {**now, "kind": "link", "url": url}
+            if now.get("url") != url:
+                new["label"] = ""           # named after its new page
+            d = next(d for d in self._deck.decks() if d["id"] == self._edit)
+            browser = ready.browser_in(d["apps"])
+            if browser and not now.get("url"):
+                new["app"] = browser
+            self._apply(slot, new)
+        entry.bind("<Return>", save)
+        ctk.CTkButton(row, text="Save", width=60, height=32, corner_radius=4, fg_color=ACCENT,
+                      hover_color=ACCENT, text_color="#FFFFFF", font=(UI, 12, "bold"),
+                      command=save).pack(side="left", padx=(6, 0))
+        if not key:
+            entry.after(50, lambda: entry.winfo_exists() and entry.focus_set())
 
     def _label_and_colour(self, b, slot: int, key: dict):
         _caps(b, "Label").pack(fill="x", pady=(16, 0))

@@ -10,16 +10,17 @@ from typing import Optional
 # Commands in one queue run in the order they came. Queues don't wait for each
 # other, so a Spotify that takes its time never holds up a key (ADR 0034).
 _QUEUES = {"press": "keys", "launch": "keys", "deck": "deck", "volume": "volume",
-           "brightness": "brightness", "media": "media",
+           "brightness": "brightness", "media": "media", "pointer": "pointer",
            "spotify": "spotify", "get_state": "spotify"}      # get_state asks Spotify too
 
 
 class Router:
-    def __init__(self, actions, media, spotify, keys):
+    def __init__(self, actions, media, spotify, keys, pointer):
         self._actions = actions
         self._media = media
         self._spotify = spotify
         self._keys = keys
+        self._pointer = pointer
 
     def queue_of(self, msg: dict) -> Optional[str]:
         """The queue a command waits in, or None to start at once: a Steps key,
@@ -31,7 +32,8 @@ class Router:
 
     def __call__(self, msg: dict) -> dict:
         t = msg.get("type")
-        if t == "press":      return self._keys.press(msg.get("keyId"))
+        if t == "press":      return self._keys.press(msg.get("keyId"), twice=msg.get("twice") is True)
+        if t == "pointer":    return self._pointer.handle(msg)
         if t == "deck":       return self._keys.handle_deck(msg)
         if t == "volume":     return self._actions.handle_volume(msg)
         if t == "brightness": return self._actions.handle_brightness(msg)

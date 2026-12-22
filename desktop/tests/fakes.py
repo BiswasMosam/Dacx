@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import dacx.actions as actions
+import dacx.favicon as favicon
 import dacx.keys as keys
 import dacx.live as live
 import dacx.media_ctrl as media_ctrl
@@ -97,6 +98,12 @@ class FakePc:
     gpu: (°C, load %) of the NVIDIA card, or None for a PC without one.
     cpu: the share of time the cores are busy, 0 to 1. memory: % in use.
     clock: (hour, minute) on the PC; clock24: Windows shows 24 hours.
+    in_front: the program of the window in front (None: Dacx or Windows itself).
+        Bringing a window forward changes it.
+    closing: each window asked to close. protected: windows that refuse.
+    mouse: each mouse event sent, as (flags, dx, dy, data).
+    browser: the PC's default browser. web: address -> bytes, what the web
+        answers a page's icon with; asked: each address asked for.
     log: everything above that a key did, in order, for Steps keys: ("start",
         program), ("key", vk) for each key let go, ("lock",), ("wait", seconds).
     on_wait: called at a Steps key's wait, in place of sleeping.
@@ -128,6 +135,13 @@ class FakePc:
         self.on_wait = None
         self._ticks = self._idle = 0   # the cores' clocks, in 100 ns: one second a read
         self.screen_off = 0
+        self.in_front = None
+        self.closing: list[int] = []
+        self.protected: set = set()
+        self.mouse: list[tuple] = []
+        self.browser = None
+        self.web: dict = {}
+        self.asked: list[str] = []
         self._patches = []
 
     @property
@@ -190,6 +204,7 @@ class FakePc:
         if self.stubborn and not self.joined:
             return 0
         self.front.append(hwnd)
+        self.in_front = dict(self.windows).get(hwnd, self.in_front)
         return 1
 
     def _show_window(self, hwnd, cmd):
@@ -210,7 +225,20 @@ class FakePc:
     def _post_message(self, hwnd, msg, wparam, lparam):
         if (hwnd, msg, wparam, lparam) == (0xFFFF, 0x0112, 0xF170, 2):
             self.screen_off += 1
+        if msg == keys.WM_CLOSE:
+            if hwnd in self.protected:
+                return 0
+            self.closing.append(hwnd)
         return 1
+
+    def _mouse_event(self, flags, dx, dy, data, extra):
+        self.mouse.append((flags, dx, dy, data))
+
+    def _web(self, url):
+        self.asked.append(url)
+        if url not in self.web:
+            raise OSError("HTTP Error 404")
+        return self.web[url], url
 
     def _session_manager(self):
         pc = self
@@ -233,6 +261,10 @@ class FakePc:
             mock.patch.object(AudioUtilities, "GetSpeakers", self._get_speakers),
             mock.patch.object(AudioUtilities, "GetMicrophone", self._get_microphone),
             mock.patch.object(keys, "top_windows", lambda: list(self.windows)),
+            mock.patch.object(keys, "front_program", lambda: self.in_front),
+            mock.patch.object(keys, "default_browser", lambda: self.browser),
+            mock.patch.object(keys, "_hold", lambda s: None),
+            mock.patch.object(favicon, "_get", self._web),
             mock.patch.object(actions, "_list_outputs", lambda: list(self.outputs)),
             mock.patch.object(actions, "_default_output", lambda: self.output),
             mock.patch.object(actions, "_set_default_output", self._set_output),
@@ -252,6 +284,7 @@ class FakePc:
             user32 = ctypes.windll.user32
             self._patches += [
                 mock.patch.object(user32, "keybd_event", self._keybd_event),
+                mock.patch.object(user32, "mouse_event", self._mouse_event),
                 mock.patch.object(user32, "IsIconic", lambda h: int(h in self.minimised)),
                 mock.patch.object(user32, "ShowWindow", self._show_window),
                 mock.patch.object(user32, "SetForegroundWindow", self._set_foreground),

@@ -20,23 +20,25 @@ class KeySpec {
     this.missing = false,
     this.reading,
     this.count,
+    this.glyph,
   });
 
   final String id;
 
-  /// page, app, pc, shortcut, brightness, live or steps.
+  /// page, app, pc, shortcut, brightness, live, steps or link.
   final String kind;
   final String label;
 
   /// A sticky-note colour name, or plain.
   final String color;
-  final String? page; // media, spotify
+  final String? page; // media, spotify, trackpad
   final String? action; // mute_mic, screenshot, lock, screen_off, sound_out
   final String? combo; // Ctrl+Shift+M, to show
-  final String? icon; // the app icon's cache token
+  final String? icon; // the cache token of the app's or the web page's icon
   final bool missing; // the app isn't where its key says
   final String? reading; // a live key's: gpu_temp, gpu_load, cpu, ram, clock
   final int? count; // a Steps key's number of steps; what they do stays on the PC
+  final String? glyph; // a ready-made shortcut's picture
 
   /// Its face shows something the PC reads every two seconds: a live key's
   /// number, or the output a Sound output key is playing on.
@@ -59,6 +61,7 @@ class KeySpec {
       missing: raw['missing'] == true,
       reading: s('reading'),
       count: raw['count'] is int ? raw['count'] as int : null,
+      glyph: s('glyph'),
     );
   }
 }
@@ -92,23 +95,42 @@ class LiveReading {
 /// them out in whatever grid fits its screen. A PC with app decks (Dacx 0.4)
 /// sends the deck of the program in front, and names it.
 class DeckLayout {
-  const DeckLayout(this.rev, this.slots, {this.deckId = 'main', this.deckName = 'Main'});
+  const DeckLayout(this.rev, this.slots, {this.deckId = 'main', this.deckName = 'Main', this.switchTo});
 
   final String rev;
   final List<KeySpec?> slots;
   final String deckId;
   final String deckName;
 
+  /// The deck this phone can go to by itself: the main one from an app's
+  /// deck, or back to the app's deck it left. Null when there is none, and
+  /// from a PC older than 0.5.
+  final ({String id, String name})? switchTo;
+
+  /// Where the key that goes there is drawn in a grid of [cells]: the last
+  /// cell, or the last empty one. With no empty cell the way to the main deck
+  /// covers the last key, and the way back is not drawn (-1). The PC window
+  /// works it out the same way (deck.switch_cell).
+  int switchCell(int cells) {
+    if (switchTo == null) return -1;
+    for (var i = cells - 1; i >= 0; i--) {
+      if (i >= slots.length || slots[i] == null) return i;
+    }
+    return switchTo!.id == 'main' ? cells - 1 : -1;
+  }
+
   static const empty = DeckLayout('', []);
 
   static DeckLayout? fromJson(Object? raw) {
     if (raw is! Map || raw['rev'] is! String || raw['slots'] is! List) return null;
     final d = raw['deck'] is Map ? raw['deck'] as Map : const {};
+    final s = raw['switch'] is Map ? raw['switch'] as Map : const {};
     return DeckLayout(
       raw['rev'] as String,
       [for (final s in raw['slots'] as List) KeySpec.fromJson(s)],
       deckId: d['id'] is String ? d['id'] as String : 'main',
       deckName: d['name'] is String ? d['name'] as String : 'Main',
+      switchTo: s['id'] is String && s['name'] is String ? (id: s['id'] as String, name: s['name'] as String) : null,
     );
   }
 
@@ -153,7 +175,7 @@ class DeckStore {
     deck = next;
     _raw
       ..clear()
-      ..addAll({'rev': r['rev'], 'slots': r['slots'], if (r['deck'] != null) 'deck': r['deck']});
+      ..addAll({'rev': r['rev'], 'slots': r['slots'], if (r['deck'] != null) 'deck': r['deck'], if (r['switch'] != null) 'switch': r['switch']});
     final p = await SharedPreferences.getInstance();
     await p.setString('deck', jsonEncode(_raw));
     final keep = {for (final k in next.slots) ?k?.icon};

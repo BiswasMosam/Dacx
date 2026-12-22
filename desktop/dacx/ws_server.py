@@ -69,6 +69,7 @@ class WsServer:
         self.queue_of:      Optional[Callable] = None
         self.on_connect:    Optional[Callable] = None
         self.on_disconnect: Optional[Callable] = None
+        self.on_gone: Optional[Callable] = None      # the PC half's own; the window has on_disconnect
         # After each command that worked: (the phone, the message, the
         # reply). The PC window shows a phone's presses on its deck.
         self.on_activity:   Optional[Callable] = None
@@ -228,6 +229,8 @@ class WsServer:
         finally:
             if client_id:
                 self._clients.pop(client_id, None)
+                if self.on_gone:
+                    await asyncio.get_running_loop().run_in_executor(None, self.on_gone)
                 if self.on_disconnect:
                     threading.Thread(
                         target=self.on_disconnect, args=(client_id,), daemon=True

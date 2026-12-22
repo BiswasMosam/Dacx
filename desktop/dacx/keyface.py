@@ -45,7 +45,19 @@ _ICON_FONTS = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", f)
                for f in ("SegoeIcons.ttf", "segmdl2.ttf")]
 GLYPHS = {"mute_mic": "\uE720", "mic_off": "\uF781", "screenshot": "\uE722",
           "lock": "\uE72E", "screen_off": "\uEA14", "brightness": "\uE706",
-          "sound_out": "\uE7F5", "steps": "\uE8FD"}
+          "sound_out": "\uE7F5", "steps": "\uE8FD",
+          "trackpad": "\uEFA5", "switch": "\uE8A9", "globe": "\uE774"}
+# A ready-made shortcut's picture (deck.SHORTCUT_GLYPHS).
+SHORTCUTS = {
+    "add": "\uE710", "close": "\uE711", "undo": "\uE7A7", "back": "\uE72B", "forward": "\uE72A",
+    "prev": "\uE892", "next": "\uE893", "reload": "\uE72C", "search": "\uE721", "star": "\uE734",
+    "download": "\uE896", "upload": "\uE898", "globe": "\uE774", "private": "\uE727", "full": "\uE740",
+    "mic": "\uE720", "headset": "\uE95B", "call": "\uE717", "up": "\uE70E", "down": "\uE70D",
+    "emoji": "\uE76E", "pin": "\uE718", "keyboard": "\uE765", "play": "\uE768", "stop": "\uE71A",
+    "heart": "\uEB51", "shuffle": "\uE8B1", "repeat": "\uE8EE", "queue": "\uE90B", "vol_down": "\uE993",
+    "vol_up": "\uE995", "record": "\uE7C8", "stream": "\uE93E", "leave": "\uE778", "scene": "\uE7B5",
+    "save": "\uE74E", "video": "\uE714", "share": "\uE72D", "terminal": "\uE756", "code": "\uE943",
+    "sidebar": "\uE8A0", "split": "\uE7C4", "folder": "\uE8F4", "inbox": "\uE715"}
 
 S = 3   # drawn at 3x, then scaled down
 
@@ -125,7 +137,7 @@ def render(key: dict, size: int, icon_png: Optional[bytes] = None,
     fill, fg = FILLS.get(color, KEY), ink(color)
     if kind == "page" and page == "spotify":
         fill, fg = SPOTIFY, INK            # Spotify's own green, as on the phone
-    elif kind == "page" and color == "plain":
+    elif kind == "page" and page == "media" and color == "plain":
         fill, fg = ORANGE, INK
 
     img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
@@ -144,7 +156,14 @@ def render(key: dict, size: int, icon_png: Optional[bytes] = None,
         _media_glyph(d, art, side, fg)
     elif kind == "page" and page == "spotify":
         _spotify_mark(d, art, side * 0.62)
-    elif kind == "app":
+    elif kind in ("page", "switch") or (kind == "shortcut" and key.get("glyph")) or (
+            kind == "link" and not icon_png):
+        glyph = SHORTCUTS.get(key.get("glyph")) if kind == "shortcut" else GLYPHS[
+            {"page": "trackpad", "link": "globe"}.get(kind, kind)]
+        f = _icon_font(int(side * 0.52))
+        if f and glyph:
+            _centre_text(d, art, glyph, f, _rgba(fg))
+    elif kind in ("app", "link"):
         if icon_png:
             icon = Image.open(io.BytesIO(icon_png)).convert("RGBA")
             s = int(n * 0.5)

@@ -73,11 +73,19 @@ The keys live on the PC, in `%APPDATA%\Dacx\deck.json`, and are edited in the PC
 ]}
 ```
 
-Slots are in reading order and `null` is an empty slot. `color` is a sticky-note colour (`plain`, `orange`, `yellow`, `green`, `pink`, `blue`; a PC from before 0.2.2 may still say `violet`, which the phone draws orange). `icon` is a token for caching an app's icon, which comes from `{"type": "deck", "action": "icon", "keyId": "a41f09c2"}` as `{"png": "<base64>"}`, or `null` when the program has none to read. `missing` means the app isn't where its key says.
+Slots are in reading order and `null` is an empty slot. `color` is a sticky-note colour (`plain`, `orange`, `yellow`, `green`, `pink`, `blue`; a PC from before 0.2.2 may still say `violet`, which the phone draws orange). `icon` is a token for caching an app's icon, which comes from `{"type": "deck", "action": "icon", "keyId": "a41f09c2"}` as `{"png": "<base64>"}`, or `null` when the program has none to read. `missing` means the app isn't where its key says. A `link` key's `icon` is its site's own icon, which the PC fetches and keeps; the address itself is never sent. A `shortcut` key may carry a `glyph` (`new_tab`, `mic`, `record`…), the picture to draw instead of the combination; a phone that doesn't know the name draws the combination.
 
 ### A deck per app
 
 Besides the main deck, the PC can keep a deck for an app or a game. While one of its programs is in front on the PC (two reads in a row, 0.3 s apart), `deck get` answers with that deck, and any other program brings the main deck back. Dacx's own window and Windows itself (the desktop, the taskbar, Start, Alt+Tab) leave the deck as it is. Each change is sent as `deck_changed`, as after an edit, so a phone that only knows `deck get` follows the decks too. `deck` names the deck being sent (`id` is `main` for the main deck); a PC from before app decks leaves it out. A press is looked up on every deck, so a key pressed just as the deck changes still does what its face said. Live readings are for the deck being sent.
+
+`switch` in the reply is where the phone can go from here, `{"id": "main", "name": "Main"}` on an app's deck, and `null` when there is nowhere. The phone draws it as a key in the last cell of the grid, or the last empty one when that is taken, and goes there with:
+
+```json
+{"type": "deck", "action": "show", "deck": "main"}
+```
+
+The reply is `{"shown": "main"}`. The app's deck then stays away until another program has been in front, or until its own key is pressed, and `switch` on the main deck names it meanwhile. Only those two decks can be asked for.
 
 A live key's face is a reading from the PC. The phone asks for every reading on its deck in one message, every two seconds while the deck is on screen and has a live key or a Sound output key:
 
@@ -99,23 +107,24 @@ After an edit in the PC window, the PC tells every phone at once, and the phone 
 {"type": "deck_changed"}
 ```
 
-A press is `{"type": "press", "keyId": "a41f09c2"}`. What comes back depends on the kind:
+A press is `{"type": "press", "keyId": "a41f09c2"}`. A second tap within 350 ms is sent as a second press with `"twice": true`, which closes an app (below) and means nothing to any other key. What comes back depends on the kind:
 
 | `kind` | What the PC does | Reply |
 |---|---|---|
-| `app` | Brings the program's window forward (restoring it if minimised), or opens it | `focused` or `opened`: the key's id |
+| `app` | Brings the program's window forward (restoring it if minimised), or opens it. With `twice`, asks each of the program's windows to close, as its own X does, so it may stop to ask about unsaved work; nothing is ended by force. Within 2.5 s of being opened it is left open | `focused` or `opened`: the key's id. `closed`: how many windows were asked |
+| `link` | Opens the key's page, in the browser whose deck the key is on, or else the default one. http and https only | `opened` |
 | `pc` | `mute_mic` toggles the default microphone; `screenshot` presses Win+Print Screen; `lock` locks; `screen_off` turns the screens off; `sound_out` moves the sound to the next output in its list | `micMuted`, `output`, or `done` |
-| `shortcut` | Holds the recorded keys down in order and lets them go in reverse | `sent` |
+| `shortcut` | Holds the recorded keys down in order and lets them go in reverse. A ready-made key names its program too, which is brought forward first; if it isn't open, nothing is pressed | `sent` |
 | `brightness` | Nothing: the phone turns it with the `brightness` command | `brightness` |
 | `live` | Nothing: `reading` is `gpu_temp`, `gpu_load`, `cpu`, `ram` or `clock` | `live`: its reading |
-| `page` | Nothing: Media and Spotify are pages on the phone. The press only shows in the PC window | `page` |
+| `page` | Nothing: Media, Spotify and Trackpad are pages on the phone. The press only shows in the PC window | `page` |
 | `steps` | Runs up to 8 steps in order, each an `app`, `pc` or `shortcut` step or a wait of 100 to 5000 ms (6 s of waits in all). The phone is sent only `count`, never the steps. A step that fails stops the rest, and the error says which (`Step 2 of 4: …`); a second press while it runs is refused | `ran`: the key's id, `steps`: how many ran |
 
 ## Commands
 
 After signing in, every command may carry an `"id"`, which comes back on its reply (`{"type": "result", …, "id": 7}` or `{"type": "error", "message": "…", "id": 7}`). Anything that is not a JSON object is answered `{"type": "error", "message": "bad_json"}`.
 
-Match replies by that id, not by their order. Each kind of command waits in a queue of its own, one queue for each phone: `press` and `launch`, `deck`, `volume`, `brightness`, `media`, `spotify`. Within a queue commands run in the order they came; between queues nothing waits, so a slow Spotify never holds up a key. A press on a Steps key waits in no queue, which is how a second press while it runs is refused at once.
+Match replies by that id, not by their order. Each kind of command waits in a queue of its own, one queue for each phone: `press` and `launch`, `deck`, `volume`, `brightness`, `media`, `spotify`, `pointer`. Within a queue commands run in the order they came; between queues nothing waits, so a slow Spotify never holds up a key. A press on a Steps key waits in no queue, which is how a second press while it runs is refused at once.
 
 | `type` | `action` | Extra fields | Reply |
 |---|---|---|---|
@@ -129,9 +138,13 @@ Match replies by that id, not by their order. Each kind of command waits in a qu
 | `spotify` | `shuffle` · `repeat` | `value`: `true/false` · `off/context/track` | `spotify` |
 | `spotify` | `queue` · `devices` | | `current` + `queue` · `devices` |
 | `spotify` | `transfer` | `deviceId` | `spotify` |
-| `deck` | `get` · `icon` · `live` | `rev`, `cols`, `rows` · `keyId` · none | see "The deck" |
-| `press` | | `keyId` | see "The deck" |
+| `deck` | `get` · `icon` · `live` · `show` | `rev`, `cols`, `rows` · `keyId` · none · `deck` | see "The deck" |
+| `pointer` | `move` · `scroll` | `dx`, `dy` (`scroll` in wheel units, 120 a notch) | nothing more |
+| `pointer` | `click` · `down` · `up` | `button`: `left`, `right` or `middle` | nothing more |
+| `press` | | `keyId`, `twice` | see "The deck" |
 | `launch` | | `appId` | `launched` (Dacx Mobile 0.2.0; an app key by its id) |
+
+A mouse button still held when its phone drops off is let go.
 
 The QR code is `dacx://<ip>:<port>?code=<6 digits>`.
 

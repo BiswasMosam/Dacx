@@ -21,6 +21,7 @@ from dacx.deck import Deck
 from dacx.keys import Keys
 from dacx.follow import Follow
 from dacx.pairing import Pairing
+from dacx.pointer import Pointer
 from dacx.router import Router
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -37,9 +38,11 @@ def build(user_data: str, port: int = 9876, host: str = "0.0.0.0"):
     media   = MediaCtrl(actions)
     deck    = Deck(user_data)
     server  = WsServer(port, host, Pairing(os.path.join(user_data, "phones.json")))
-    keys    = Keys(deck, actions)
-    router  = Router(actions, media, spotify, keys)
+    keys    = Keys(deck, actions, icon_dir=os.path.join(user_data, "favicons"))
+    pointer = Pointer()
+    router  = Router(actions, media, spotify, keys, pointer)
     server.on_command, server.queue_of = router, router.queue_of
+    server.on_gone = pointer.release      # a phone that dropped mid-drag
     # An edit in the PC window shows on the phones at once, not at their next poll.
     deck.on_changed = lambda: server.broadcast({"type": "deck_changed"})
     return server, actions, spotify, deck, keys
@@ -91,7 +94,8 @@ def main():
 
     server.on_connect    = lambda info: on_window(lambda: root.on_client_connected(info))
     server.on_disconnect = lambda cid: on_window(lambda: root.on_client_disconnected(cid))
-    server.on_activity   = lambda phone, msg, reply: on_window(
+    # The trackpad sends a hundred messages a second and the window shows none.
+    server.on_activity   = lambda phone, msg, reply: msg.get("type") == "pointer" or on_window(
         lambda: root.phone_pressed(phone, msg, reply))
     # A phone used the code (it is good for one phone) or wrong codes locked
     # pairing: either way the window shows the new code and QR.

@@ -1,13 +1,15 @@
 """
 What a key does on the PC when the phone presses it, by kind:
 
-    app         opens the program, or brings its window forward if it is open
+    app         opens the program, or brings its window forward if it is open;
+                pressed twice, closes it
+    link        opens a web page in the browser
     pc          mute mic, screenshot, lock, screen off
     shortcut    holds the recorded keys down and lets them go, in order
     brightness  (the phone turns it with the brightness command)
     live        nothing: its face is a reading (live.py), asked for apart
     steps       each of its steps in order: an app, a PC action, a shortcut or a wait
-    page        nothing here: Media and Spotify are pages on the phone
+    page        nothing here: Media, Spotify and Trackpad are pages on the phone
 
 Every call that reaches Windows is trapped in the tests (tests/__init__.py)
 and faked where a test needs it (tests/fakes.py).
@@ -26,7 +28,8 @@ from typing import Optional
 
 from .actions import _com_init, find_program
 from .apps import icon_of, is_shell, runs_from
-from .deck import Deck
+from .deck import Deck, icon_token
+from . import favicon
 from .live import Live
 
 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x0001, 0x0002
@@ -35,6 +38,7 @@ _EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E,
              0x5B, 0x5C, 0x6F, 0x90, 0xA3, 0xA5}
 VK_LWIN, VK_SNAPSHOT = 0x5B, 0x2C
 SW_RESTORE = 9
+WM_CLOSE = 0x0010
 HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER = 0xFFFF, 0x0112, 0xF170
 
 # Read-only Windows calls get their own DLL handles, so their argtypes don't
@@ -77,6 +81,8 @@ if sys.platform == "win32":
     _g32.DeleteObject.argtypes = [wt.HANDLE]
 
 _pause = time.sleep        # a Steps key's wait; the tests record it instead
+_hold = time.sleep         # how long a combination stays down
+HOLD = 0.03                # OBS and many games look at the keyboard every 16 to 25 ms
 _typing = threading.Lock()  # one key combination at a time
 
 # The desktop and the taskbar belong to explorer.exe, but they are not the
@@ -216,8 +222,22 @@ def press_keys(vks: list):
     with _typing:
         for vk in vks:
             user32.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED else 0, 0)
+        _hold(HOLD)
         for vk in reversed(vks):
             user32.keybd_event(vk, 0, (KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED else 0) | KEYEVENTF_KEYUP, 0)
+
+
+def default_browser() -> Optional[str]:
+    """The program Windows opens web pages in."""
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wt.DWORD(len(buf))
+        # ASSOCSTR_EXECUTABLE
+        if ctypes.WinDLL("shlwapi").AssocQueryStringW(0, 2, "https", "open", buf, ctypes.byref(size)) == 0:
+            return buf.value if os.path.isfile(buf.value) else None
+    except OSError:
+        pass
+    return None
 
 
 def _mic_endpoint():
@@ -306,8 +326,15 @@ def _icon_png(icon) -> bytes:
 class Keys:
     """The phone's deck and press commands, answered from the PC's deck."""
 
-    def __init__(self, deck: Deck, actions):
+    OPENED_FOR = 2.5         # a second press this soon after opening an app isn't "close it"
+    ICON_AGAIN = 600         # seconds before a page without an icon is asked again
+
+    def __init__(self, deck: Deck, actions, icon_dir: Optional[str] = None):
         self._deck = deck
+        self._icon_dir = icon_dir           # where web pages' icons are kept
+        self._asked_icon: dict[str, float] = {}
+        self._opened: dict[str, float] = {}
+        self.on_icon = None                 # the PC window: a page's icon arrived
         self._actions = actions
         self._icons: dict[str, Optional[bytes]] = {}
         self.live = Live()
@@ -327,10 +354,13 @@ class Keys:
             return {"rev": deck["rev"]} if msg.get("rev") == deck["rev"] else deck
         if a == "icon":
             k = self._deck.key(msg.get("keyId"))
-            if not k or k["kind"] != "app":
+            if not k or k["kind"] not in ("app", "link"):
                 raise ValueError("That key isn't on the deck any more")
             png = self.icon(k)
             return {"png": base64.b64encode(png).decode() if png else None}
+        if a == "show":
+            self._deck.switch(msg.get("deck"))
+            return {"shown": self._deck.active}
         if a == "live":
             return {"live": self.readings()}
         raise ValueError(f"Unknown deck action: {a}")
@@ -348,11 +378,47 @@ class Keys:
         return out
 
     def icon(self, k: dict) -> Optional[bytes]:
-        """An app key's icon as a PNG, for the phone and the PC window."""
+        """An app or Link key's icon as a PNG, for the phone and the PC window."""
+        if k["kind"] == "link":
+            return self._page_icon(k["url"])
         png = self._icons.get(k["path"]) or icon_of(k["path"]) or self._running_icon(k)
         if png:
             self._icons[k["path"]] = png
         return png
+
+    def _page_icon(self, url: str) -> Optional[bytes]:
+        """A web page's icon if it is here. If not, it is fetched on a thread
+        and the phones and the window are told when it comes."""
+        if url in self._icons:
+            return self._icons[url]
+        kept = self._icon_dir and os.path.join(self._icon_dir, icon_token(url) + ".png")
+        if kept and os.path.isfile(kept):
+            with open(kept, "rb") as f:
+                self._icons[url] = f.read()
+            return self._icons[url]
+        now = time.monotonic()
+        if now - self._asked_icon.get(url, -self.ICON_AGAIN) < self.ICON_AGAIN:
+            return None
+        self._asked_icon[url] = now
+
+        def work():
+            png = favicon.fetch(url)
+            if not png:
+                return
+            self._icons[url] = png
+            if kept:
+                try:
+                    os.makedirs(self._icon_dir, exist_ok=True)
+                    with open(kept + ".tmp", "wb") as f:
+                        f.write(png)
+                    os.replace(kept + ".tmp", kept)
+                except OSError as e:
+                    print(f"[Dacx] couldn't keep an icon: {e}")
+            self._deck.tell()
+            if self.on_icon:
+                self.on_icon()
+        threading.Thread(target=work, daemon=True, name="dacx-favicon").start()
+        return None
 
     @staticmethod
     def _running_icon(k: dict) -> Optional[bytes]:
@@ -367,7 +433,9 @@ class Keys:
 
     # ── Pressing ──────────────────────────────────────────────────────────────
 
-    def press(self, key_id) -> dict:
+    def press(self, key_id, twice: bool = False) -> dict:
+        """twice: the phone's second press of a double tap. The first has
+        already brought the app forward, so a "Save?" it asks is on screen."""
         k = self._deck.key(key_id)
         if not k:
             raise ValueError("That key isn't on the deck any more. Pull down to refresh.")
@@ -377,11 +445,13 @@ class Keys:
         if kind == "brightness":
             return {"brightness": self._actions.get_brightness()}
         if kind == "app":
-            return self.open_app(k)
+            return self.close_app(k) if twice else self.open_app(k)
+        if kind == "link":
+            return self.open_link(k)
         if kind == "pc":
             return self.pc_action(k["action"], k)
         if kind == "shortcut":
-            press_keys(k["keys"])
+            self.shortcut(k)
             return {"sent": k["id"]}
         if kind == "live":
             return {"live": self.live.read(k["reading"])}
@@ -412,13 +482,69 @@ class Keys:
                     elif s["kind"] == "pc":
                         self.pc_action(s["action"], s)
                     elif s["kind"] == "shortcut":
-                        press_keys(s["keys"])
+                        self.shortcut(s)
                 except Exception as e:
                     raise RuntimeError(f"Step {i} of {len(steps)}: {e}") from e
             return {"ran": k["id"], "steps": len(steps)}
         finally:
             with self._running_lock:
                 self._running.discard(k["id"])
+
+    def shortcut(self, k: dict):
+        """Presses a shortcut key's keys. One made for an app goes to that app
+        or nowhere: Close tab must never close something else."""
+        if k.get("app"):
+            self._to_front(k["app"], k["label"])
+        press_keys(k["keys"])
+
+    def _to_front(self, program: str, label: str):
+        front = front_program()
+        if front and _same_program(front, program):
+            return
+        name = os.path.splitext(os.path.basename(program))[0].capitalize()
+        hwnd = next((h for h, running in top_windows() if _same_program(running, program)), None)
+        if hwnd is None:
+            raise RuntimeError(f"{label}: {name} isn't open")
+        bring_forward(hwnd)
+        for _ in range(20):                 # it takes a moment to be in front
+            front = front_program()
+            if front and _same_program(front, program):
+                return
+            _hold(0.02)
+        raise RuntimeError(f"{label}: Windows wouldn't bring {name} forward")
+
+    def open_link(self, k: dict) -> dict:
+        """Opens the page in the key's browser, or in the PC's own choice, and
+        brings the browser forward if it is open already."""
+        browser = find_program(k["app"]) if k.get("app") else None
+        browser = browser or default_browser()
+        if not browser:
+            os.startfile(k["url"])          # http or https only (favicon.clean_url)
+            return {"opened": k["id"]}
+        hwnd = next((h for h, running in top_windows() if _same_program(running, browser)), None)
+        if hwnd is not None:
+            bring_forward(hwnd)
+        subprocess.Popen([browser, k["url"]],
+                         creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
+        return {"opened": k["id"]}
+
+    def _windows_of(self, program: str) -> list:
+        """(window, its program) for each open window of an app key's program."""
+        listed = is_shell(program)
+        return [(h, running) for h, running in top_windows()
+                if (runs_from(running, program) if listed else _same_program(running, program))]
+
+    def close_app(self, k: dict) -> dict:
+        """Asks each of the app's windows to close, as its X would: the app may
+        ask to save first, or go to the tray. Nothing is ever ended by force."""
+        if time.monotonic() - self._opened.get(k["id"], -self.OPENED_FOR) < self.OPENED_FOR:
+            return {"opened": k["id"]}      # two quick taps on an app that was closed
+        windows = self._windows_of(find_program(k["path"]) or k["path"])
+        for hwnd, _ in windows:
+            if not ctypes.windll.user32.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+                # A program run as administrator doesn't listen to one that isn't.
+                raise OSError(f"Windows wouldn't let Dacx close {k['label']}")
+        return {"closed": len(windows)}
 
     def launch(self, app_id: str) -> dict:
         """The 0.2.0 launch command, for an app key named by its id."""
@@ -437,10 +563,11 @@ class Keys:
             raise FileNotFoundError(
                 f"{k['label']} isn't at {k['path']}. Fix it in Dacx on your PC.")
         listed = is_shell(program)
-        for hwnd, running in top_windows():
-            if runs_from(running, program) if listed else _same_program(running, program):
-                bring_forward(hwnd)
-                return {"focused": k["id"]}
+        for hwnd, running in self._windows_of(program):
+            bring_forward(hwnd)
+            self._deck.back_to(running)
+            return {"focused": k["id"]}
+        self._opened[k["id"]] = time.monotonic()
         subprocess.Popen(
             # A Store app or a game opens the way the Start menu opens it. The
             # quotes are for cmd, which takes an & or a ^ as its own (and where
