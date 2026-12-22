@@ -1,0 +1,47 @@
+# Dacx
+
+> Dacx turns an Android phone into a wireless Stream Deck for a Windows PC: media keys, a volume knob, a Spotify remote, and keys that open apps and games, press shortcuts or switch the sound output. It runs over your own WiFi. Free, MIT licence, no account, no cloud.
+
+- Download page: https://www.mosambiswas.com/Dacx/
+- Windows app: https://github.com/BiswasMosam/Dacx/releases/latest/download/Dacx.exe (about 29 MB)
+- Android app: https://github.com/BiswasMosam/Dacx/releases/latest/download/Dacx.apk (about 25 MB)
+- Source: https://github.com/BiswasMosam/Dacx
+- Version: 0.3.0, released 22 Dec 2026
+- Licence: MIT
+- Stack: Python 3.12 on Windows (CustomTkinter window, websockets server, pycaw for sound), Flutter for Android
+
+Made by [Mosam Biswas](https://www.mosambiswas.com/), a software engineer in Navi Mumbai, India.
+
+## What it does
+
+- The deck: the whole phone screen is keys, edge to edge, in a grid that rearranges itself when the phone turns. Held sideways a phone shows about 7 by 3 keys.
+- Keys are set up on the PC, in the Dacx window. Click a slot and choose what it does; drag a key to move it. The phone changes the moment you do.
+- An app or game key opens the program, or brings its window to the front if it is open already. The program is picked by its icon from everything in the Windows Start menu, Store apps and Steam games included.
+- A shortcut key presses any key combination you record, such as Ctrl+Shift+M.
+- A Sound output key moves the sound to the next speaker or headset in its list.
+- PC keys mute the microphone, take a screenshot, lock the PC or turn the screens off.
+- A brightness key is a knob that turns the brightness of every monitor, not only the main one.
+- The Media page drives whatever the PC is playing (Spotify, a browser, VLC) with separate Play and Pause keys and a volume knob.
+- The Spotify page shows the album art, a timeline to scrub, shuffle and repeat, the queue, and the speakers to move the music to. It needs Spotify Premium.
+- Keys show what is happening: Media lights up while something plays, and the Spotify key wears the current album art.
+
+## Set it up
+
+1. Run Dacx.exe on the PC. Nothing is installed. Windows has not seen it before and says "Windows protected your PC": press More info, then Run anyway. When the firewall asks, press Allow, or the phone cannot reach the PC.
+2. Install Dacx.apk on the phone and allow the install. Both devices go on the same WiFi.
+3. Scan the QR code in the Dacx window, or type the address and 6 digit code under it.
+
+## Good to know
+
+- Pair once. The code pairs one phone, and the phone then keeps a key of its own, so a restart of either side needs no new scan. Five wrong codes lock pairing for 30 seconds, doubling up to 15 minutes.
+- If the router gives the PC a new address, the phone finds it again on the network by itself.
+- Closing the window keeps Dacx in the tray, where the phone can still reach it. Start with Windows is in the tray menu.
+- Windows and Android only, for now. The Spotify queue can be read but not changed.
+
+## Privacy
+
+Taps go from the phone to the PC and nowhere else. The only outside service is Spotify, and only if you link it. No accounts and no tracking. A web page cannot talk to Dacx: the PC refuses any connection that comes from a browser.
+
+## How it is tested
+
+Every push runs 235 tests on GitHub Actions: 116 for the phone app (Flutter) and 119 for the PC app (Python), plus static analysis. The PC tests start the real server on a local port and talk to it the way the phone does, with every call that would reach Windows (sound, keys, windows, brightness) replaced by a fake that records it.

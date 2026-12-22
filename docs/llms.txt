@@ -1,0 +1,27 @@
+# Dacx
+
+> Dacx turns an Android phone into a wireless Stream Deck for a Windows PC: media keys, a volume knob, a Spotify remote, and keys that open apps and games, press shortcuts or switch the sound output. It runs over your own WiFi. Free, MIT licence, no account, no cloud.
+
+- Version: 0.3.0 (22 Dec 2026)
+- Runs on: Windows 10 or 11 (Dacx.exe) and Android 7 or newer (Dacx.apk), on the same WiFi
+- Cost: free, MIT licence
+- Everything in one file: https://www.mosambiswas.com/Dacx/llms-full.txt
+
+## Get it
+
+- [Download page](https://www.mosambiswas.com/Dacx/): both files, a QR code for the phone, and the three setup steps
+- [Dacx.exe](https://github.com/BiswasMosam/Dacx/releases/latest/download/Dacx.exe): the Windows app, about 29 MB, nothing to install
+- [Dacx.apk](https://github.com/BiswasMosam/Dacx/releases/latest/download/Dacx.apk): the Android app, about 25 MB
+- [Every release](https://github.com/BiswasMosam/Dacx/releases)
+
+## Source
+
+- [Repository](https://github.com/BiswasMosam/Dacx): Python 3.12 desktop app (CustomTkinter, websockets) and a Flutter phone app
+- [README](https://github.com/BiswasMosam/Dacx#readme): what each page and key does
+- [How it is built and tested](https://github.com/BiswasMosam/Dacx/blob/main/docs/development.md)
+- [The messages it speaks](https://github.com/BiswasMosam/Dacx/blob/main/docs/protocol.md): the JSON protocol between phone and PC
+
+## Elsewhere
+
+- [Mosam Biswas](https://www.mosambiswas.com/): the maker's portfolio
+- [llms.txt for the whole site](https://www.mosambiswas.com/llms.txt)
