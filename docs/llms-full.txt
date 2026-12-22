@@ -6,7 +6,7 @@
 - Windows app: https://github.com/BiswasMosam/Dacx/releases/latest/download/Dacx.exe (about 29 MB)
 - Android app: https://github.com/BiswasMosam/Dacx/releases/latest/download/Dacx.apk (about 25 MB)
 - Source: https://github.com/BiswasMosam/Dacx
-- Version: 0.4.0, released 22 Dec 2026
+- Version: 0.4.1, released 22 Dec 2026
 - Licence: MIT
 - Stack: Python 3.12 on Windows (CustomTkinter window, websockets server, pycaw for sound), Flutter for Android
 
