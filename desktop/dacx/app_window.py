@@ -23,7 +23,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import filedialog
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 import customtkinter as ctk
 import qrcode
@@ -82,6 +82,7 @@ def _caps(parent, text: str, color: str = MUTED) -> ctk.CTkLabel:
 class AppWindow(ctk.CTk):
     W, H = 1120, 660
     RAIL, PANEL = 56, 340
+    TYPED_MS = 500          # a name is saved this long after its last letter
 
     def __init__(self, server: "WsServer", actions, spotify: "SpotifyCtrl",
                  deck: "Deck", keys: "Keys", start_hidden: bool = False):
@@ -124,7 +125,7 @@ class AppWindow(ctk.CTk):
         self._flash: dict[int, float] = {}      # slot → when a phone pressed it
         self._recording = False
         self._held: set[int] = set()
-        self._label_after = None
+        self._typing: Optional[tuple] = None    # (timer, save) of a name being typed
         # The App picker: the Start menu's list, read in the background and
         # kept a couple of minutes; icons as they come, by path.
         self._apps: Optional[list] = None
@@ -147,7 +148,7 @@ class AppWindow(ctk.CTk):
         self._tabs: list = []
         self._shown_seen = deck.active
         self._prog_names: dict = {}
-        self._deck_panel_for: Optional[str] = None
+        self._deck_rows: Optional[Callable] = None     # draws the open deck panel's programs
 
         self._build()
         self._show_pc_panel()
@@ -268,13 +269,47 @@ class AppWindow(ctk.CTk):
         self.bind("<KeyRelease>", self._on_key_up, add="+")
 
     def _clear_body(self):
-        if self._label_after:
-            self.after_cancel(self._label_after)
-            self._label_after = None
+        self._save_typing()
         self._recording = False
-        self._deck_panel_for = None
+        self._deck_rows = None
         for w in self._body.winfo_children():
             w.destroy()
+
+    # ── Names typed in the panel ──────────────────────────────────────────────
+
+    def _saves_as_typed(self, entry: ctk.CTkEntry, save: Callable[[], None]):
+        """Calls save a moment after the last letter, at Enter, and before
+        anything else is done with the deck or the panel."""
+        def later(_e=None):
+            if self._typing:
+                self.after_cancel(self._typing[0])
+            self._typing = (self.after(self.TYPED_MS, self._save_typing), save)
+
+        def enter(_e=None):
+            later()
+            self._save_typing()
+        entry.bind("<KeyRelease>", later)
+        entry.bind("<Return>", enter)
+
+    def _save_typing(self):
+        """Saves a name that is still being typed, now. A click within that
+        moment used to drop it (found 22 Dec 2026)."""
+        if self._typing:
+            timer, save = self._typing
+            self._typing = None
+            self.after_cancel(timer)
+            try:
+                save()
+            except (ValueError, OSError) as e:      # what was clicked still happens
+                self._error(str(e))
+
+    def _now(self, slot: int, key: Optional[dict]) -> dict:
+        """`key`, which the panel was drawn with, as it is on the deck now: the
+        start of every change to one part of it. Without this, a colour picked
+        after a new name was saved put the old name back."""
+        self._save_typing()
+        now = self._key_in(slot)
+        return now if now and key and now["id"] == key.get("id") else (key or {})
 
     # ── The canvas ────────────────────────────────────────────────────────────
 
@@ -419,6 +454,7 @@ class AppWindow(ctk.CTk):
                 self._cv.configure(cursor="hand2")
 
     def _on_press(self, e):
+        self._save_typing()         # before the key moves or another deck opens
         self._cv.focus_set()
         tab = self._tab_at(e.x, e.y)
         if tab:
@@ -568,39 +604,36 @@ class AppWindow(ctk.CTk):
         name.pack(fill="x", pady=(10, 0))
 
         def save_name():
-            self._label_after = None
             text = name.get().strip()
             if text and text != self._deck_name(deck_id):
-                try:
-                    self._deck.edit_deck(deck_id, name=text)
-                except ValueError as e:
-                    self._error(str(e))
+                self._deck.edit_deck(deck_id, name=text)
                 self._draw()
-
-        def later(_e=None):
-            if self._label_after:
-                self.after_cancel(self._label_after)
-            self._label_after = self.after(600, save_name)
-        name.bind("<KeyRelease>", later)
-        name.bind("<Return>", lambda e: save_name())
+        self._saves_as_typed(name, save_name)
 
         _caps(b, "Follows").pack(fill="x", pady=(18, 0))
         ctk.CTkLabel(b, text="The phones show this deck while one of these is in front.",
                      font=(UI, 11), text_color=MUTED, anchor="w", justify="left",
                      wraplength=280).pack(fill="x", pady=(2, 6))
-        for path in d["apps"]:
-            row = ctk.CTkFrame(b, fg_color=FIELD, corner_radius=4, height=36)
-            row.pack(fill="x", pady=(0, 4))
-            icon = self._program_icon(path)
-            ctk.CTkLabel(row, text="", image=icon, width=24).pack(side="left", padx=(8, 6), pady=6)
-            ctk.CTkLabel(row, text=self._program_name(path), font=(UI, 12), text_color=TEXT,
-                         anchor="w").pack(side="left", fill="x", expand=True)
-            if len(d["apps"]) > 1:
-                ctk.CTkButton(row, text="✕", width=28, height=26, corner_radius=4, fg_color="transparent",
-                              hover_color=LINE, text_color=MUTED, font=(UI, 11),
-                              command=lambda p=path: self._edit_apps(
-                                  deck_id, [a for a in d["apps"] if a != p])
-                              ).pack(side="right", padx=4)
+        rows = ctk.CTkFrame(b, fg_color="transparent")
+        rows.pack(fill="x")
+
+        def fill_rows():
+            for w in rows.winfo_children():
+                w.destroy()
+            for path in d["apps"]:
+                row = ctk.CTkFrame(rows, fg_color=FIELD, corner_radius=4, height=36)
+                row.pack(fill="x", pady=(0, 4))
+                icon = self._program_icon(path)
+                ctk.CTkLabel(row, text="", image=icon, width=24).pack(side="left", padx=(8, 6), pady=6)
+                ctk.CTkLabel(row, text=self._program_name(path), font=(UI, 12), text_color=TEXT,
+                             anchor="w").pack(side="left", fill="x", expand=True)
+                if len(d["apps"]) > 1:
+                    ctk.CTkButton(row, text="✕", width=28, height=26, corner_radius=4, fg_color="transparent",
+                                  hover_color=LINE, text_color=MUTED, font=(UI, 11),
+                                  command=lambda p=path: self._edit_apps(
+                                      deck_id, [a for a in d["apps"] if a != p])
+                                  ).pack(side="right", padx=4)
+        fill_rows()
         ctk.CTkButton(b, text="Add a program", height=30, corner_radius=4, fg_color=FIELD,
                       hover_color=LINE, text_color=TEXT, font=(UI, 11),
                       command=lambda: self._show_program_picker(deck_id)).pack(fill="x", pady=(4, 0))
@@ -611,9 +644,9 @@ class AppWindow(ctk.CTk):
 
         bottom = ctk.CTkFrame(b, fg_color="transparent", height=28)
         bottom.pack(side="bottom", fill="x")
-        self._deck_panel_for = deck_id
-        if self._apps is None:
-            self._load_apps()       # the Start menu's names; the panel is shown again then
+        if self._apps is None:      # the Start menu's names; the programs are drawn again then
+            self._deck_rows = fill_rows
+            self._load_apps()
 
         def ask():
             for w in bottom.winfo_children():
@@ -796,8 +829,9 @@ class AppWindow(ctk.CTk):
         head.pack(fill="x", pady=(6, 0))
         _caps(head, f"Slot {slot + 1:02d}", TEXT).pack(side="left")
         _caps(head, f"row {slot // cols + 1} · col {slot % cols + 1}").pack(side="right")
-        ctk.CTkLabel(b, text=(key["label"] if key else "Empty slot"), font=(UI, 20, "bold"),
-                     text_color=TEXT, anchor="w").pack(fill="x", pady=(10, 14))
+        self._heading = ctk.CTkLabel(b, text=(key["label"] if key else "Empty slot"), font=(UI, 20, "bold"),
+                                     text_color=TEXT, anchor="w")
+        self._heading.pack(fill="x", pady=(10, 14))
 
         _caps(b, "What it does").pack(fill="x")
         self._kind_wall(b, slot, kind).pack(fill="x", pady=(6, 14))
@@ -852,19 +886,12 @@ class AppWindow(ctk.CTk):
         entry.pack(fill="x", pady=(6, 0))
 
         def save_label():
-            self._label_after = None
-            text = entry.get().strip()
-            if text and text != key["label"]:
-                self._deck.put(slot, {**key, "label": text}, deck=self._edit)
+            text, now = entry.get().strip(), self._key_in(slot)
+            if text and now and now["id"] == key["id"] and text != now["label"]:
+                kept = self._deck.put(slot, {**now, "label": text}, deck=self._edit)
+                self._heading.configure(text=kept["label"])
                 self._draw()
-
-        def later(_e=None):
-            if self._label_after:
-                self.after_cancel(self._label_after)
-            self._label_after = self.after(500, save_label)
-
-        entry.bind("<KeyRelease>", later)
-        entry.bind("<Return>", lambda e: save_label())
+        self._saves_as_typed(entry, save_label)
 
         _caps(b, "Colour").pack(fill="x", pady=(14, 0))
         row = ctk.CTkFrame(b, fg_color="transparent")
@@ -873,13 +900,17 @@ class AppWindow(ctk.CTk):
             ctk.CTkButton(row, text="", width=28, height=28, corner_radius=4, fg_color=fill,
                           hover_color=fill, border_width=2,
                           border_color=TEXT if key["color"] == name else fill,
-                          command=lambda n=name: self._apply(slot, {**key, "color": n})
+                          command=lambda n=name: self._apply(slot, {**self._now(slot, key), "color": n})
                           ).pack(side="left", padx=(0, 8))
 
     def _choice_fields(self, area, slot, key, field, choices, base, done=None):
         """done: what to do with the key made (a Steps key's step); by
         default it is saved in the slot."""
         done = done or (lambda k: self._apply(slot, k))
+
+        def choose(value):
+            now = self._now(slot, key)
+            done({**now, **base, field: value, "label": now["label"] if now.get(field) == value else ""})
         grid = ctk.CTkFrame(area, fg_color="transparent")
         grid.pack(fill="x")
         for i, (text, value) in enumerate(choices):
@@ -887,9 +918,7 @@ class AppWindow(ctk.CTk):
             ctk.CTkButton(grid, text=text, height=34, corner_radius=4,
                           fg_color=ACCENT if on else FIELD, hover_color=ACCENT if on else LINE,
                           text_color=TEXT, font=(UI, 12),
-                          command=lambda v=value: done(
-                              {**(key or {}), **base, field: v,
-                                     "label": "" if not key or key.get(field) != v else key["label"]})
+                          command=lambda v=value: choose(v)
                           ).grid(row=i // 2, column=i % 2, sticky="ew", padx=(0, 6), pady=(0, 6))
         grid.columnconfigure((0, 1), weight=1)
 
@@ -915,7 +944,7 @@ class AppWindow(ctk.CTk):
 
         def save():
             ids = [i for i, b in boxes.items() if b.get()]
-            self._apply(slot, {**key, "outputs": ids})
+            self._apply(slot, {**self._now(slot, key), "outputs": ids})
 
         for o in outs:
             box = ctk.CTkCheckBox(area, text=o["name"] + ("   · playing" if o["on"] else ""),
@@ -946,7 +975,7 @@ class AppWindow(ctk.CTk):
         steps = list(key["steps"]) if key else []
 
         def save(new_steps) -> bool:
-            return self._apply(slot, {**(key or {}), "kind": "steps", "steps": new_steps})
+            return self._apply(slot, {**self._now(slot, key), "kind": "steps", "steps": new_steps})
 
         def move(i, d):
             s = list(steps)
@@ -1030,7 +1059,7 @@ class AppWindow(ctk.CTk):
                 steps2.append(s)
             else:
                 steps2[index] = s
-            self._apply(slot, {**(key or {}), "kind": "steps", "steps": steps2})
+            self._apply(slot, {**self._now(slot, key), "kind": "steps", "steps": steps2})
 
         head = ctk.CTkFrame(b, fg_color="transparent")
         head.pack(fill="x", pady=(6, 0))
@@ -1074,8 +1103,9 @@ class AppWindow(ctk.CTk):
             p = p.strip()
             if not p:
                 return
-            new = {**(key or {}), "kind": "app", "path": p}
-            if not key or key.get("path") != p:
+            now = self._now(slot, key)
+            new = {**now, "kind": "app", "path": p}
+            if now.get("path") != p:
                 new["label"] = label
             self._picker_keep = (slot, cv.yview()[0])
             (done or (lambda k: self._apply(slot, k)))(new)
@@ -1162,8 +1192,8 @@ class AppWindow(ctk.CTk):
                 unnamed = self._apps is None
                 self._apps, self._apps_when, self._apps_loading = listed, time.time(), False
                 self._draw_picker()
-                if unnamed and self._deck_panel_for:
-                    self._show_deck_panel(self._deck_panel_for)
+                if unnamed and self._deck_rows:
+                    self._deck_rows()       # not the whole panel: its name may be being typed
             self._on_tk(done)
         threading.Thread(target=work, daemon=True).start()
 
@@ -1332,8 +1362,9 @@ class AppWindow(ctk.CTk):
         # Left and right modifiers are kept as the plain one: either works.
         plain = {0xA0: 0x10, 0xA1: 0x10, 0xA2: 0x11, 0xA3: 0x11, 0xA4: 0x12, 0xA5: 0x12, 0x5C: 0x5B}
         mods = sorted({plain.get(m, m) for m in self._held}, key=[0x11, 0x12, 0x10, 0x5B].index)
-        new = {**(key or {}), "kind": "shortcut", "keys": mods + [vk]}
-        if key and key.get("label") == self._combo_of(key):
+        now = self._now(slot, key)
+        new = {**now, "kind": "shortcut", "keys": mods + [vk]}
+        if now and now.get("label") == self._combo_of(now):
             new["label"] = ""               # a label that was the old combination follows it
         done(new)
         return "break"
@@ -1407,7 +1438,7 @@ class AppWindow(ctk.CTk):
         def show():
             if getattr(self, "_qr_label", None) and self._qr_label.winfo_exists():
                 self._qr_label.configure(image=ctk_img)
-        self.after(0, show)
+        self._on_tk(show)
 
     def on_client_connected(self, info: dict):
         self._refresh_devices()
@@ -1475,7 +1506,7 @@ class AppWindow(ctk.CTk):
     def _fetch_spotify(self):
         status = self._spotify.get_status()
         linked = self._spotify.is_connected()
-        self.after(0, lambda: self._update_spotify_ui(status, linked))
+        self._on_tk(lambda: self._update_spotify_ui(status, linked))
 
     def _update_spotify_ui(self, status, linked: Optional[bool] = None):
         self._sp_status = status

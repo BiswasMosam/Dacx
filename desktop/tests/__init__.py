@@ -17,20 +17,42 @@ that reached a trap, caught or not.
 Run from desktop/:  python -m unittest discover -s tests -t . -v
 """
 
-import asyncio  # noqa: F401  before the Popen trap: asyncio subclasses Popen on import
 import ctypes
+import os
 import sys
-import unittest
-from unittest import mock
 
-import spotipy
-import spotipy.oauth2
 
-import dacx.actions as actions
-import dacx.apps as apps
-import dacx.keys as keys
-import dacx.live as live
-import dacx.media_ctrl as media_ctrl
+def _own_desktop():
+    """Gives this run a Windows desktop of its own, one that is never shown:
+    the windows test_window.py opens don't flash up over what the person at
+    this PC is doing, or take the keyboard from it, or from another run.
+
+    It has to come before the imports below: pycaw's gives this thread a hidden
+    window, and a thread that has one can't change desktops (error 170)."""
+    user32 = ctypes.WinDLL("user32")
+    user32.CreateDesktopW.restype = ctypes.c_void_p
+    user32.SetThreadDesktop.argtypes = [ctypes.c_void_p]
+    everything = 0x10000000     # GENERIC_ALL
+    desktop = user32.CreateDesktopW(f"dacx-tests-{os.getpid()}", None, None, 0, everything, None)
+    if desktop:                 # without one the windows are seen, no more
+        user32.SetThreadDesktop(desktop)
+
+
+if sys.platform == "win32":
+    _own_desktop()
+
+import asyncio  # noqa: E402,F401  before the Popen trap: asyncio subclasses Popen on import
+import unittest  # noqa: E402
+from unittest import mock  # noqa: E402
+
+import spotipy  # noqa: E402
+import spotipy.oauth2  # noqa: E402
+
+import dacx.actions as actions  # noqa: E402
+import dacx.apps as apps  # noqa: E402
+import dacx.keys as keys  # noqa: E402
+import dacx.live as live  # noqa: E402
+import dacx.media_ctrl as media_ctrl  # noqa: E402
 
 TRAPPED: list[str] = []
 
