@@ -8,8 +8,8 @@ the registry, the tray, and the PC's windows, its lock and its screen. A trap re
 what was tried and raises. A test that needs one of them swaps in a fake for
 its own duration (fakes.FakePc); anything it forgets lands in a trap.
 
-Why the record as well as the raise: AMINAL's suite once started a real
-program because a patch stopped biting after the code moved (24 Nov 2026), and
+Why the record as well as the raise: another project's suite once started a
+real program because a patch stopped biting after the code moved (24 Nov 2026), and
 Dacx's own get_volume() catches every error and answers 50. A trap that only
 raised would be swallowed and the test would pass. DacxTest fails any test
 that reached a trap, caught or not.
