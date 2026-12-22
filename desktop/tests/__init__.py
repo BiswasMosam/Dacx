@@ -126,8 +126,12 @@ def _install():
 
 
 # The real functions a trap replaces, for the tests that drive them on a fake
-# Windows of their own (test_decks.FrontProgram).
-_real = {"front_program": keys.front_program}
+# Windows of their own (test_decks.FrontProgram) or against a server of their
+# own on this PC (test_spotify).
+_real = {"front_program": keys.front_program,
+         "spotify_call": spotipy.Spotify._internal_call,
+         "spotify_token": spotipy.oauth2.SpotifyOAuth.get_access_token,
+         "spotify_refresh": spotipy.oauth2.SpotifyOAuth.refresh_access_token}
 _install()
 
 

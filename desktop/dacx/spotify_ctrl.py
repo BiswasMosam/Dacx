@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 from typing import Optional
 
+import requests
 import spotipy
 from spotipy.cache_handler import CacheFileHandler
 from spotipy.oauth2 import SpotifyOAuth
@@ -22,6 +23,12 @@ SCOPE = (
     "user-modify-playback-state "
     "user-read-currently-playing"
 )
+
+# The phone waits 8 seconds for an answer. spotipy tries four times, 5 seconds
+# each, so a Spotify that didn't answer was waited for 22 seconds (measured
+# 22 Dec 2026), and its sign-in had no limit at all. One short try: the status
+# is asked for again in a few seconds anyway, and a tap can be repeated.
+TIMEOUT = 4
 
 _CALLBACK_HTML = (
     "<!DOCTYPE html><html><head><meta charset='UTF-8'><title>Dacx</title>"
@@ -56,16 +63,27 @@ class SpotifyCtrl:
             scope=SCOPE,
             cache_handler=CacheFileHandler(cache_path=self._cache_path),
             open_browser=False,
+            requests_timeout=TIMEOUT,
         )
+
+    def _client(self) -> spotipy.Spotify:
+        return spotipy.Spotify(auth_manager=self._oauth, requests_timeout=TIMEOUT, retries=0)
 
     def _init(self):
         try:
             with open(self._cfg_path) as f:
                 cfg = json.load(f)
             self._oauth = self._make_oauth(cfg["clientId"], cfg["clientSecret"])
-            token = self._oauth.validate_token(self._oauth.cache_handler.get_cached_token())
-            if token:
-                self._sp = spotipy.Spotify(auth_manager=self._oauth)
+            try:
+                linked = self._oauth.validate_token(self._oauth.cache_handler.get_cached_token())
+            except requests.RequestException:
+                # Dacx starts with Windows, often before the WiFi is up. The
+                # saved sign-in had run out and couldn't be renewed, and until
+                # 22 Dec 2026 that read as "not linked" until a restart. The
+                # first call that gets through renews it.
+                linked = True
+            if linked:
+                self._sp = self._client()
         except Exception:
             pass
 
@@ -111,7 +129,7 @@ class SpotifyCtrl:
             raise RuntimeError(result.get("error") or "No authorization code returned")
 
         self._oauth.get_access_token(result["code"], as_dict=False)
-        self._sp = spotipy.Spotify(auth_manager=self._oauth)
+        self._sp = self._client()
         return {"ok": True}
 
     # ── Status ────────────────────────────────────────────────────────────────
@@ -192,6 +210,7 @@ class SpotifyCtrl:
         "PREMIUM_REQUIRED": "Spotify Premium is needed to control playback.",
         "VOLUME_CONTROL_DISALLOW": "This device doesn't allow volume control.",
     }
+    _NO_ANSWER = "Spotify isn't answering your PC. Try again in a moment."
 
     def handle(self, msg: dict) -> dict:
         a = msg.get("action")
@@ -215,6 +234,10 @@ class SpotifyCtrl:
             elif a == "transfer": self._sp.transfer_playback(msg["deviceId"], force_play=True)
             else: raise ValueError(f"Unknown Spotify action: {a}")
         except spotipy.SpotifyException as e:
+            if e.http_status == 429 or e.http_status >= 500:
+                raise RuntimeError(self._NO_ANSWER) from e
             raise RuntimeError(self._REASONS.get(e.reason or "", e.msg or str(e))) from e
+        except requests.RequestException as e:       # no internet, or too slow
+            raise RuntimeError(self._NO_ANSWER) from e
 
         return {"authorized": True, "spotify": self.get_status()}
