@@ -81,6 +81,15 @@ class MediaKeysWithNothingOpen(PhoneTest):
 
 
 class Brightness(PhoneTest):
+    def test_every_screen_follows_the_knob(self):
+        # Found 22 Dec 2026: only the main monitor changed, the second stayed.
+        self.pc.screens[:] = [95, 50]
+        ws = self.pair()
+        self.assertEqual(self.ask(ws, "brightness", action="set", value=60)["brightness"], 60)
+        self.assertEqual(self.pc.screens, [60, 60])
+        self.ask(ws, "brightness", action="up", step=10)
+        self.assertEqual(self.pc.screens, [70, 70])
+
     def test_brightness_is_set_and_kept_in_range(self):
         ws = self.pair()
         self.assertEqual(self.ask(ws, "brightness", action="set", value=55)["brightness"], 55)

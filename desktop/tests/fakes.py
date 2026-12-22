@@ -78,7 +78,8 @@ class FakeSession:
 
 class FakePc:
     """
-    volume, muted, brightness: where the PC starts.
+    volume, muted, brightness: where the PC starts. brightness may be a list,
+        one level per screen (the first is the main one).
     session: the media session Windows reports, or None when nothing plays.
     keys: each key event sent, as (virtual key, flags).
     started: each program started.
@@ -94,7 +95,7 @@ class FakePc:
     def __init__(self, volume=40, muted=False, brightness=70, session=None,
                  windows=(), minimised=(), stubborn=False, mic_muted=False, mic=True):
         self.endpoint = FakeEndpoint(volume / 100, muted)
-        self.brightness = brightness
+        self.screens = list(brightness) if isinstance(brightness, (list, tuple)) else [brightness]
         self.session = session
         self.keys: list[tuple[int, int]] = []
         self.started: list[str] = []
@@ -110,6 +111,10 @@ class FakePc:
         self._patches = []
 
     @property
+    def brightness(self) -> int:
+        return self.screens[0]
+
+    @property
     def volume(self) -> int:
         return round(self.endpoint.level * 100)
 
@@ -121,11 +126,13 @@ class FakePc:
         # device has no Activate(): code that goes back to it fails here.
         return SimpleNamespace(EndpointVolume=self.endpoint)
 
+    # screen_brightness_control: display=None means every screen.
     def _get_brightness(self, display=None):
-        return [self.brightness]
+        return list(self.screens) if display is None else [self.screens[display]]
 
     def _set_brightness(self, level, display=None):
-        self.brightness = level
+        for i in (range(len(self.screens)) if display is None else [display]):
+            self.screens[i] = level
 
     def _keybd_event(self, vk, scan, flags, extra):
         self.keys.append((vk, flags))

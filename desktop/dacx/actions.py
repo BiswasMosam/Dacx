@@ -129,17 +129,21 @@ class Actions:
 
     # ── Brightness ────────────────────────────────────────────────────────────
 
+    # Every screen together, at one level: the knob shows one number. A screen
+    # that can't be reached (no DDC/CI) doesn't stop the others; the library
+    # only raises when none could be set.
+
     def get_brightness(self) -> int:
         try:
             import screen_brightness_control as sbc
-            return sbc.get_brightness(display=0)[0]
+            return [b for b in sbc.get_brightness() if b is not None][0]
         except Exception:
             return 50
 
     def set_brightness(self, level: int) -> dict:
         level = max(0, min(100, int(level)))
         import screen_brightness_control as sbc
-        sbc.set_brightness(level, display=0)
+        sbc.set_brightness(level)
         return {"brightness": level}
 
     def handle_brightness(self, msg: dict) -> dict:
