@@ -27,6 +27,7 @@ exe = EXE(
     [],
     name="Dacx",
     icon="dacx/assets/dacx.ico",
+    version="version_info.txt",       # name, version and publisher in Properties
     console=False,
     upx=False,
 )

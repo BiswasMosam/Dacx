@@ -101,7 +101,7 @@ python -m PyInstaller dacx.spec --noconfirm
 # dist/Dacx.exe, about 29 MB, no console window
 ```
 
-The exe is not code signed, so Windows shows *unknown publisher* on first run, and the firewall asks once before phones can reach it. Being one file, it unpacks itself on each start and listens about three seconds later.
+Its name, version and publisher in Properties come from `desktop/version_info.txt`: change the version there with `mobile/pubspec.yaml` at each release. It is built without UPX, which antivirus programs distrust. The exe is not code signed, so Windows shows *unknown publisher* on first run, and the firewall asks once before phones can reach it. Being one file, it unpacks itself on each start and listens about three seconds later.
 
 Settings live in `%APPDATA%\Dacx`. A copy run from Microsoft Store Python keeps them in that Python's own private folder instead, so on its first start the exe copies them over (phones, deck and Spotify link), once, only if `%APPDATA%\Dacx` does not exist yet.
 

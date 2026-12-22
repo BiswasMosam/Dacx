@@ -44,4 +44,4 @@ Taps go from the phone to the PC and nowhere else. The only outside service is S
 
 ## How it is tested
 
-Every push runs 276 tests on GitHub Actions: 140 for the phone app (Flutter) and 136 for the PC app (Python), plus static analysis. The PC tests start the real server on a local port and talk to it the way the phone does, with every call that would reach Windows (sound, keys, windows, brightness) replaced by a fake that records it.
+Every push runs 293 tests on GitHub Actions: 146 for the phone app (Flutter) and 147 for the PC app (Python), plus static analysis. The PC tests start the real server on a local port and talk to it the way the phone does, with every call that would reach Windows (sound, keys, windows, brightness) replaced by a fake that records it.
