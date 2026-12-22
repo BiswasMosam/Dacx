@@ -28,7 +28,7 @@ _CALLBACK_HTML = (
     "<style>*{margin:0;padding:0}body{background:#08080f;color:#e5e7eb;"
     "font-family:-apple-system,sans-serif;display:flex;align-items:center;"
     "justify-content:center;height:100vh;flex-direction:column;gap:12px}"
-    "h2{color:#7c3aed;letter-spacing:.1em}p{color:#6b7280;font-size:14px}"
+    "h2{color:#ff5227;letter-spacing:.1em}p{color:#6b7280;font-size:14px}"
     "</style></head><body>"
     "<h2>DACX</h2><p>Spotify connected. You can close this tab.</p>"
     "</body></html>"

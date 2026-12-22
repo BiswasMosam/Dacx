@@ -10,8 +10,8 @@
 
 <p align="center">
   <a href="https://github.com/BiswasMosam/Dacx/actions/workflows/tests.yml"><img alt="Tests" src="https://img.shields.io/github/actions/workflow/status/BiswasMosam/Dacx/tests.yml?branch=main&label=tests&style=flat-square&labelColor=0d0d11"></a>
-  <a href="#run-it"><img alt="Android and Windows" src="https://img.shields.io/badge/Android-%2B%20Windows-8b5cf6?style=flat-square&labelColor=0d0d11"></a>
-  <a href="#privacy"><img alt="Stays on your WiFi" src="https://img.shields.io/badge/stays%20on-your%20WiFi-8b5cf6?style=flat-square&labelColor=0d0d11"></a>
+  <a href="#run-it"><img alt="Android and Windows" src="https://img.shields.io/badge/Android-%2B%20Windows-ff5227?style=flat-square&labelColor=0d0d11"></a>
+  <a href="#privacy"><img alt="Stays on your WiFi" src="https://img.shields.io/badge/stays%20on-your%20WiFi-ff5227?style=flat-square&labelColor=0d0d11"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-7a7a86?style=flat-square&labelColor=0d0d11"></a>
 </p>
 

@@ -291,7 +291,7 @@ void main() {
       testWidgets('pair screen', (tester) async {
         await _show(tester, size, DeckLink(), const PairScreen());
         expect(find.text('SCAN QR'), findsOneWidget);
-        expect(find.text('Connect'), findsOneWidget);
+        expect(find.text('CONNECT'), findsOneWidget);
         await _close(tester);
       });
     });

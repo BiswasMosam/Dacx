@@ -40,7 +40,7 @@ class _GridPainter extends CustomPainter {
   bool shouldRepaint(_GridPainter old) => old.step != step;
 }
 
-/// A selected layer: a thin violet box just outside [child] with a square
+/// A selected layer: a thin orange box just outside [child] with a square
 /// handle at each corner. It shows a press, then fades.
 class SelectionBox extends StatelessWidget {
   const SelectionBox({super.key, required this.child, required this.on, this.tag});

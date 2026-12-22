@@ -27,7 +27,7 @@ PC_ACTIONS = {"mute_mic": "Mute mic", "screenshot": "Screenshot",
               "lock": "Lock", "screen_off": "Screen off"}
 KINDS = ("page", "app", "pc", "shortcut", "brightness")
 # Sticky-note colours (docs/standards: the canvas look). "plain" is the dark key.
-COLORS = ("plain", "violet", "yellow", "pink", "green", "blue", "orange")
+COLORS = ("plain", "orange", "yellow", "pink", "green", "blue")
 MAX_SLOTS = 60
 
 MODIFIERS = {0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt", 0x5B: "Win",
@@ -80,7 +80,7 @@ def starting_deck(apps: Optional[list] = None) -> list:
     if apps is None:
         apps = [a for a in default_apps() if a["id"] in ("chrome", "vscode", "explorer")]
     return [
-        {"id": "media", "kind": "page", "page": "media", "label": "Media", "color": "violet"},
+        {"id": "media", "kind": "page", "page": "media", "label": "Media", "color": "orange"},
         {"id": "spotify", "kind": "page", "page": "spotify", "label": "Spotify", "color": "green"},
         *(app_key(a.get("label") or "App", a.get("path", ""), a.get("id")) for a in apps),
         {"id": "mic", "kind": "pc", "action": "mute_mic", "label": "Mute mic", "color": "plain"},
@@ -104,7 +104,8 @@ def clean_key(k) -> dict:
         key_id = k["page"]          # one key per page
     elif not (isinstance(key_id, str) and _ID.match(key_id)) or key_id in PAGES:
         key_id = _new_id()
-    color = k.get("color") if k.get("color") in COLORS else "plain"
+    color = "orange" if k.get("color") == "violet" else k.get("color")   # violet was the brand colour before 22 Dec
+    color = color if color in COLORS else "plain"
     label = str(k.get("label") or "").strip()[:24]
     out = {"id": key_id, "kind": kind, "label": label, "color": color}
 

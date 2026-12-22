@@ -28,15 +28,15 @@ GRID = "#151518"
 KEY = "#17171C"
 SLOT = "#0E0E11"
 KNOB = "#1C1C22"
-VIOLET = "#8B5CF6"
+ORANGE = "#FF5227"   # the Dacx colour: the orange of Mosam's portfolio
 TEXT = "#ECECF1"
 MUTED = "#7A7A86"
 INK = "#111114"
 WARN = "#F5A524"
 OK = "#34D399"
 FILLS = {
-    "plain": KEY, "violet": "#8B5CF6", "yellow": "#F2B630", "green": "#6CCB86",
-    "pink": "#F07AB4", "blue": "#6AA8F5", "orange": "#F59446",
+    "plain": KEY, "orange": ORANGE, "yellow": "#F2B630", "green": "#6CCB86",
+    "pink": "#F07AB4", "blue": "#6AA8F5",
 }
 SPOTIFY = "#1DB954"
 
@@ -50,8 +50,8 @@ S = 3   # drawn at 3x, then scaled down
 
 
 def ink(color: str) -> str:
-    """Text on a key: light on plain and violet, dark on the light notes."""
-    return TEXT if color in ("plain", "violet") or color not in FILLS else INK
+    """Text on a key: light on a plain key, dark on every note."""
+    return TEXT if color == "plain" or color not in FILLS else INK
 
 
 def load_fonts_for_tk():
@@ -119,7 +119,7 @@ def render(key: dict, size: int, icon_png: Optional[bytes] = None,
     if kind == "page" and page == "spotify":
         fill, fg = SPOTIFY, INK            # Spotify's own green, as on the phone
     elif kind == "page" and color == "plain":
-        fill, fg = FILLS["violet"], TEXT
+        fill, fg = ORANGE, INK
 
     img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
@@ -134,7 +134,7 @@ def render(key: dict, size: int, icon_png: Optional[bytes] = None,
     side = min(ax1 - ax0, ay1 - ay0)
 
     if kind == "page" and page == "media":
-        _media_glyph(d, art, side)
+        _media_glyph(d, art, side, fg)
     elif kind == "page" and page == "spotify":
         _spotify_mark(d, art, side * 0.62)
     elif kind == "app":
@@ -184,14 +184,13 @@ def render(key: dict, size: int, icon_png: Optional[bytes] = None,
     return img.resize((size, size), Image.LANCZOS)
 
 
-def _media_glyph(d, art, side):
+def _media_glyph(d, art, side, color):
     ax0, ay0, ax1, ay1 = art
     w, h = side * 0.62, side * 0.62 * 0.6
     x, y = (ax0 + ax1 - w) / 2, (ay0 + ay1 - h) / 2
-    white = (255, 255, 255, 255)
-    d.polygon([(x + w * 0.04, y + h * 0.08), (x + w * 0.46, y + h * 0.5), (x + w * 0.04, y + h * 0.92)], fill=white)
+    d.polygon([(x + w * 0.04, y + h * 0.08), (x + w * 0.46, y + h * 0.5), (x + w * 0.04, y + h * 0.92)], fill=color)
     for bx in (0.58, 0.82):
-        d.rounded_rectangle((x + w * bx, y + h * 0.1, x + w * (bx + 0.12), y + h * 0.9), w * 0.03, fill=white)
+        d.rounded_rectangle((x + w * bx, y + h * 0.1, x + w * (bx + 0.12), y + h * 0.9), w * 0.03, fill=color)
 
 
 def _spotify_mark(d, art, size):

@@ -43,7 +43,7 @@ mobile/lib/
 ├── link.dart               # WebSocket link: pairing, request ids, reconnect, saved PC
 ├── deck.dart               # The deck the PC sends, kept with its icons for the next start
 ├── pacing.dart             # Poller (pauses in background) + LatestSender (knob/slider)
-├── theme.dart              # Deck (violet), canvas notes and Spotify (black & green) tokens
+├── theme.dart              # Deck, the Dacx orange, canvas notes and Spotify (black & green) tokens
 ├── spotify.dart            # Spotify models + the drawn Spotify mark
 ├── screens/
 │   ├── deck_screen.dart    # The PC's deck, edge to edge on a canvas grid, pressed by id

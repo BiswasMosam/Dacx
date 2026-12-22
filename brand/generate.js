@@ -10,7 +10,7 @@ const H = Math.round(2 * EDGE + ROWS * KEY + (ROWS - 1) * GAP);
 const RADIUS = KEY * 0.2;
 
 const BG = '#060608', SLOT = '#0e0e11', EDGE_LINE = '#1c1c22';
-const VIOLET = '#7c3aed', GREEN = '#1ed760', INK = '#ffffff';
+const ORANGE = '#ff5227', GREEN = '#1ed760', INK = '#ffffff';
 
 const LETTERS = [
   ['###.', '#..#', '#..#', '#..#', '###.'],
@@ -54,7 +54,7 @@ for (let r = 0; r < ROWS; r++) {
     const playing = kind === 'play';
     const mark = kind ? glyph(kind, x + KEY / 2, y + KEY / 2, playing ? BG : INK) : '';
     // Left to right, top to bottom within a column, like the app's own start.
-    keys += `<g class="k" style="animation-delay:${n(0.15 + c * 0.035 + r * 0.03)}s"><rect ${box} fill="${playing ? GREEN : VIOLET}"/>${mark}</g>\n`;
+    keys += `<g class="k" style="animation-delay:${n(0.15 + c * 0.035 + r * 0.03)}s"><rect ${box} fill="${playing ? GREEN : ORANGE}"/>${mark}</g>\n`;
   }
 }
 

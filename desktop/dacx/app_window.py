@@ -9,7 +9,7 @@ moves to the key it presses, and a press shows as a selection box, the same
 one the phone draws.
 
 The look is "the canvas look" in the Garage design standard: a faint grid on
-near-black, sticky-note keys, a violet selection box with square handles,
+near-black, sticky-note keys, an orange selection box with square handles,
 mono for status, Anton for the pairing code.
 """
 
@@ -42,7 +42,7 @@ RAIL_BG  = "#060608"
 PANEL_BG = "#0D0D11"
 LINE     = "#1C1C22"
 FIELD    = "#15151A"
-ACCENT   = kf.VIOLET
+ACCENT   = kf.ORANGE
 TEXT     = kf.TEXT
 MUTED    = kf.MUTED
 DANGER   = "#F43F5E"
@@ -53,7 +53,7 @@ DISPLAY  = "Anton"
 UI       = "Segoe UI"
 
 ICON = os.path.join(os.path.dirname(__file__), "assets", "dacx.ico")
-PHONE_COLOURS = ("yellow", "pink", "blue", "green", "orange")
+PHONE_COLOURS = ("yellow", "pink", "blue", "green")
 KINDS = [("App", "app"), ("PC", "pc"), ("Shortcut", "shortcut"),
          ("Brightness", "brightness"), ("Page", "page")]
 

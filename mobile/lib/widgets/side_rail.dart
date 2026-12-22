@@ -8,7 +8,7 @@ import 'deck_key.dart';
 /// here (the logo or a back button, the page name, the link to the PC) so
 /// the rest of the screen is all keys.
 class SideRail extends StatelessWidget {
-  const SideRail({super.key, this.title, this.back = false, this.mark});
+  const SideRail({super.key, this.title, this.back = false, this.mark, this.link = true});
 
   /// Page name, written up the rail. Null on the deck itself.
   final String? title;
@@ -18,6 +18,9 @@ class SideRail extends StatelessWidget {
 
   /// A small brand mark under the back button, like the Spotify glyph.
   final Widget? mark;
+
+  /// The PC's name and status light at the foot. Off before any PC is paired.
+  final bool link;
 
   static const width = 64.0;
 
@@ -49,7 +52,7 @@ class SideRail extends StatelessWidget {
                     ),
                   ),
           ),
-          const _LinkStatus(),
+          if (link) const _LinkStatus(),
         ]),
       ),
     );
@@ -84,12 +87,12 @@ class _MarkPainter extends CustomPainter {
       final c = i % 2, r = i ~/ 2;
       final box = Rect.fromLTWH(c * (k + gap), r * (k + gap), k, k);
       final on = c == 1 && r == 0;
-      fill.color = on ? Deck.accent : const Color(0xFF24242C);
+      fill.color = on ? Deck.brand : const Color(0xFF24242C);
       canvas.drawRRect(RRect.fromRectAndRadius(box, Radius.circular(k * 0.18)), fill);
       if (on) picked = box;
     }
     final line = Paint()
-      ..color = Deck.accent
+      ..color = Deck.brand
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.2;
     final frame = picked.inflate(gap * 0.45);

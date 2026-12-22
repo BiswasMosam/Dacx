@@ -16,7 +16,7 @@ ICO = os.path.join(HERE, "..", "..", "..", "desktop", "dacx", "assets", "dacx.ic
 S = 1024
 BG = (10, 10, 11)          # the canvas
 KEY = (36, 36, 44)         # an empty key
-VIOLET = (139, 92, 246)    # the picked key and the selection
+ORANGE = (255, 82, 39)     # the picked key and the selection: the portfolio's orange
 HANDLE = (244, 244, 248)
 
 
@@ -36,19 +36,19 @@ def mark(size, width, handles=True, tile=None):
         x, y = x0 + c * (k + gap), y0 + r * (k + gap)
         box = [x, y, x + k, y + k]
         on = (c, r) == (1, 0)
-        d.rounded_rectangle(box, k * 0.18, fill=(VIOLET if on else KEY) + (255,))
+        d.rounded_rectangle(box, k * 0.18, fill=(ORANGE if on else KEY) + (255,))
         if on:
             picked = box
     # The selection: a thin frame halfway into the gap, square handles on its corners.
     x0, y0, x1, y1 = picked
     o = gap * 0.45
     line = max(1, round(width * 0.022))
-    d.rectangle([x0 - o, y0 - o, x1 + o, y1 + o], outline=VIOLET + (255,), width=line)
+    d.rectangle([x0 - o, y0 - o, x1 + o, y1 + o], outline=ORANGE + (255,), width=line)
     if handles:
         h = width * 0.075
         for cx, cy in ((x0 - o, y0 - o), (x1 + o, y0 - o), (x0 - o, y1 + o), (x1 + o, y1 + o)):
             d.rectangle([cx - h / 2, cy - h / 2, cx + h / 2, cy + h / 2],
-                        fill=HANDLE + (255,), outline=VIOLET + (255,), width=line)
+                        fill=HANDLE + (255,), outline=ORANGE + (255,), width=line)
     return img
 
 

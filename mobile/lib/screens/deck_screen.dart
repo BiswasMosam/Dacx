@@ -241,10 +241,10 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
         return _SpotifyKey(status: _sp, onTap: () => _press(k));
       case 'page':
         return DeckKey(
-          face: face ?? const BoxDecoration(color: Deck.violet),
+          face: face ?? const BoxDecoration(color: Deck.brand),
           led: _mediaPlaying ? Deck.ok : null,
           onTap: () => _press(k),
-          child: NoteFace(icon: const _MediaGlyph(), label: k.label, color: ink),
+          child: NoteFace(icon: _MediaGlyph(face == null ? Note.ink : ink), label: k.label, color: face == null ? Note.ink : ink),
         );
       case 'brightness':
         return DeckKey(
@@ -419,18 +419,22 @@ class _Combo extends StatelessWidget {
 
 /// ▶❚❚ drawn to sit on a key.
 class _MediaGlyph extends StatelessWidget {
-  const _MediaGlyph();
+  const _MediaGlyph(this.color);
+  final Color color;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
         builder: (context, box) {
           final s = box.biggest.shortestSide * 0.62;
-          return CustomPaint(size: Size(s, s * 0.6), painter: _MediaGlyphPainter());
+          return CustomPaint(size: Size(s, s * 0.6), painter: _MediaGlyphPainter(color));
         },
       );
 }
 
 class _MediaGlyphPainter extends CustomPainter {
+  _MediaGlyphPainter(this.color);
+  final Color color;
+
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width, h = size.height;
@@ -441,12 +445,11 @@ class _MediaGlyphPainter extends CustomPainter {
       ..close()
       ..addRRect(RRect.fromLTRBR(w * 0.58, h * 0.1, w * 0.7, h * 0.9, Radius.circular(w * 0.03)))
       ..addRRect(RRect.fromLTRBR(w * 0.82, h * 0.1, w * 0.94, h * 0.9, Radius.circular(w * 0.03)));
-    canvas.drawShadow(shape, Colors.black, 4, false);
-    canvas.drawPath(shape, Paint()..color = Colors.white);
+    canvas.drawPath(shape, Paint()..color = color);
   }
 
   @override
-  bool shouldRepaint(_MediaGlyphPainter old) => false;
+  bool shouldRepaint(_MediaGlyphPainter old) => old.color != color;
 }
 
 /// Shows the album art of whatever Spotify is playing, like the Spotify

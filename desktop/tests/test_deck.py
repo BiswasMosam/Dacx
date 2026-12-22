@@ -89,6 +89,13 @@ class KeptDeck(DacxTest):
         deck.move(0, 1)
         self.assertEqual([k["id"] for k in deck.slots()[:2]], ["spotify", "media"])
 
+    def test_a_key_saved_purple_turns_orange(self):
+        # Orange replaced violet as the Dacx colour on 22 Dec 2026.
+        with open(os.path.join(self.dir, "deck.json"), "w") as f:
+            json.dump({"slots": [{"id": "media", "kind": "page", "page": "media",
+                                  "label": "Media", "color": "violet"}]}, f)
+        self.assertEqual(Deck(self.dir).slots()[0]["color"], "orange")
+
 
 class Shortcuts(DacxTest):
     def test_a_shortcut_is_held_modifiers_first_whatever_order_it_was_recorded_in(self):

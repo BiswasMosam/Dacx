@@ -139,6 +139,12 @@ void main() {
     expect(sent, [1, 2]);
   });
 
+  test('a key a PC from before the orange calls violet is drawn orange', () {
+    expect(Note.fill('violet'), Deck.brand);
+    expect(Note.on('violet'), Note.ink);
+    expect(Note.fill('plain'), isNull);
+  });
+
   group('DeckStore', () {
     setUp(() => SharedPreferences.setMockInitialValues({}));
 

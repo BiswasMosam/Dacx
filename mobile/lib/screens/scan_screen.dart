@@ -6,6 +6,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 
 import '../link.dart';
 import '../theme.dart';
+import '../widgets/canvas.dart';
 import '../widgets/deck_key.dart';
 
 /// Reads the dacx:// QR from the desktop's Connection card and returns the
@@ -65,19 +66,18 @@ class _ScanScreenState extends State<ScanScreen> {
               Center(
                 child: AnimatedSwitcher(
                   duration: const Duration(milliseconds: 200),
-                  child: Text(
-                    _foreign
-                        ? "That QR isn't from Dacx. Use the one on the Connection card."
-                        : 'Point at the QR code in Dacx on your PC',
-                    key: ValueKey(_foreign),
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: _foreign ? Deck.warn : Deck.text,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      shadows: const [Shadow(blurRadius: 8)],
-                    ),
-                  ),
+                  child: _foreign
+                      ? StickyNote(
+                          key: const ValueKey(true),
+                          text: "That QR isn't from Dacx. Use the one in the Dacx window on your PC.",
+                        )
+                      : Container(
+                          key: const ValueKey(false),
+                          padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+                          color: Note.canvas,
+                          child: Text('POINT AT THE QR IN DACX ON YOUR PC',
+                              style: mono(color: Deck.text, size: 12, weight: FontWeight.w700)),
+                        ),
                 ),
               ),
             ]),
@@ -88,7 +88,7 @@ class _ScanScreenState extends State<ScanScreen> {
   }
 }
 
-/// Dims everything but a rounded square in the middle, with violet corners.
+/// Dims everything but a rounded square in the middle, with orange corners.
 class _Viewfinder extends CustomPainter {
   const _Viewfinder();
 
@@ -107,7 +107,7 @@ class _Viewfinder extends CustomPainter {
     final r = hole.outerRect;
     final arm = side * 0.14;
     final p = Paint()
-      ..color = Deck.accent
+      ..color = Deck.brand
       ..strokeWidth = 4
       ..strokeCap = StrokeCap.round
       ..style = PaintingStyle.stroke;

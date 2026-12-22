@@ -64,7 +64,7 @@ The keys live on the PC, in `%APPDATA%\Dacx\deck.json`, and are edited in the PC
 
 ```json
 {"rev": "8b20e7aa915c", "slots": [
-  {"id": "media", "kind": "page", "page": "media", "label": "Media", "color": "violet"},
+  {"id": "media", "kind": "page", "page": "media", "label": "Media", "color": "orange"},
   {"id": "a41f09c2", "kind": "app", "label": "Chrome", "color": "plain", "icon": "5e0c8d1f7a2b", "missing": false},
   null,
   {"id": "mic", "kind": "pc", "action": "mute_mic", "label": "Mute mic", "color": "plain"},
@@ -73,7 +73,7 @@ The keys live on the PC, in `%APPDATA%\Dacx\deck.json`, and are edited in the PC
 ]}
 ```
 
-Slots are in reading order and `null` is an empty slot. `color` is a sticky-note colour (`plain`, `violet`, `yellow`, `green`, `pink`, `blue`, `orange`). `icon` is a token for caching an app's icon, which comes from `{"type": "deck", "action": "icon", "keyId": "a41f09c2"}` as `{"png": "<base64>"}`, or `null` when the program has none to read. `missing` means the app isn't where its key says.
+Slots are in reading order and `null` is an empty slot. `color` is a sticky-note colour (`plain`, `orange`, `yellow`, `green`, `pink`, `blue`; a PC from before 0.2.2 may still say `violet`, which the phone draws orange). `icon` is a token for caching an app's icon, which comes from `{"type": "deck", "action": "icon", "keyId": "a41f09c2"}` as `{"png": "<base64>"}`, or `null` when the program has none to read. `missing` means the app isn't where its key says.
 
 After an edit in the PC window, the PC tells every phone at once, and the phone asks for the deck:
 
