@@ -24,7 +24,7 @@ from .actions import default_apps, find_program
 
 PAGES = {"media": "Media", "spotify": "Spotify"}
 PC_ACTIONS = {"mute_mic": "Mute mic", "screenshot": "Screenshot",
-              "lock": "Lock", "screen_off": "Screen off"}
+              "lock": "Lock", "screen_off": "Screen off", "sound_out": "Sound output"}
 KINDS = ("page", "app", "pc", "shortcut", "brightness")
 # Sticky-note colours (docs/standards: the canvas look). "plain" is the dark key.
 COLORS = ("plain", "orange", "yellow", "pink", "green", "blue")
@@ -124,6 +124,13 @@ def clean_key(k) -> dict:
         if k.get("action") not in PC_ACTIONS:
             raise ValueError(f"Unknown PC action: {k.get('action')}")
         out["action"] = k["action"]
+        if k["action"] == "sound_out":
+            # The outputs it moves between, by Windows' id; none means every real one.
+            outs = k.get("outputs") or []
+            if (not isinstance(outs, list) or len(outs) > 8
+                    or not all(isinstance(i, str) and 0 < len(i) < 200 for i in outs)):
+                raise ValueError("A sound output key keeps up to 8 outputs")
+            out["outputs"] = list(dict.fromkeys(outs))
         out["label"] = label or PC_ACTIONS[k["action"]]
     elif kind == "shortcut":
         keys = k.get("keys")

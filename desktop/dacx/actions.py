@@ -72,6 +72,44 @@ def find_program(path: str) -> Optional[str]:
     return shutil.which(path)
 
 
+# ── Sound outputs (the Sound output key, Dacx-plan E1) ───────────────────────
+# Three calls reach Windows; the tests trap and fake exactly these.
+
+# Outputs that are no place to listen: left out when the key has no list.
+_VIRTUAL = ("steam streaming", "virtual", "vb-audio", "voicemeeter", "nvidia broadcast")
+
+
+def _list_outputs() -> list:
+    """(id, name) for each sound output that is plugged in and on."""
+    _com_init()
+    import warnings
+    from pycaw.constants import EDataFlow
+    from pycaw.pycaw import AudioUtilities
+    out = []
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")      # pycaw warns about devices it can't read
+        for d in AudioUtilities.GetAllDevices():
+            flow = AudioUtilities.GetEndpointDataFlow(d.id)
+            # pycaw 20251023 gives the direction as text ('eRender'); allow the
+            # enum and its number too, in case another version does.
+            if d.state.value == 1 and flow in ("eRender", EDataFlow.eRender, EDataFlow.eRender.value):
+                out.append((d.id, d.FriendlyName))
+    return out
+
+
+def _default_output() -> Optional[str]:
+    _com_init()
+    from pycaw.constants import EDataFlow
+    from pycaw.pycaw import AudioUtilities
+    return AudioUtilities.GetDeviceEnumerator().GetDefaultAudioEndpoint(EDataFlow.eRender.value, 1).GetId()
+
+
+def _set_default_output(device_id: str):
+    _com_init()
+    from pycaw.pycaw import AudioUtilities
+    AudioUtilities.SetDefaultDevice(device_id)          # every role: console, music, calls
+
+
 class Actions:
     def __init__(self, user_data: str = ""):
         self._vol_ep = None   # cached IAudioEndpointVolume
@@ -155,6 +193,32 @@ class Actions:
         if a == "up":   return self.set_brightness(self.get_brightness() + msg.get("step", 10))
         if a == "down": return self.set_brightness(self.get_brightness() - msg.get("step", 10))
         raise ValueError(f"Unknown brightness action: {a}")
+
+    # ── Sound output ──────────────────────────────────────────────────────────
+
+    @staticmethod
+    def outputs() -> list:
+        """[{"id", "name", "on"}] for each output, the one playing marked on."""
+        now = _default_output()
+        return [{"id": i, "name": n, "on": i == now} for i, n in _list_outputs()]
+
+    def next_output(self, chosen: list) -> dict:
+        """Moves the sound to the next output in the key's list (its ids), or
+        through every real output when the list is empty. An output in the
+        list that is unplugged is skipped."""
+        plugged = _list_outputs()
+        names = dict(plugged)
+        if chosen:
+            ring = [i for i in chosen if i in names]
+        else:
+            ring = [i for i, n in plugged if not any(v in n.lower() for v in _VIRTUAL)]
+        if not ring:
+            raise RuntimeError("None of this key's sound outputs is plugged in")
+        now = _default_output()
+        nxt = ring[(ring.index(now) + 1) % len(ring)] if now in ring else ring[0]
+        if nxt != now:
+            _set_default_output(nxt)
+        return {"output": names[nxt]}
 
     # ── Media keys (global, works for any player) ─────────────────────────────
 

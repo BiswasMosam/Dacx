@@ -315,7 +315,7 @@ class Keys:
         if kind == "app":
             return self.open_app(k)
         if kind == "pc":
-            return self.pc_action(k["action"])
+            return self.pc_action(k["action"], k)
         if kind == "shortcut":
             press_keys(k["keys"])
             return {"sent": k["id"]}
@@ -350,8 +350,10 @@ class Keys:
         )
         return {"opened": k["id"]}
 
-    def pc_action(self, action: str) -> dict:
+    def pc_action(self, action: str, k: Optional[dict] = None) -> dict:
         user32 = ctypes.windll.user32
+        if action == "sound_out":
+            return self._actions.next_output((k or {}).get("outputs") or [])
         if action == "mute_mic":
             ep = _mic_endpoint()
             now = not ep.GetMute()

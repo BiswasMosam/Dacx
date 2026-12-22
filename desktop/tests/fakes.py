@@ -9,6 +9,7 @@ import sys
 from types import SimpleNamespace
 from unittest import mock
 
+import dacx.actions as actions
 import dacx.keys as keys
 import dacx.media_ctrl as media_ctrl
 
@@ -90,10 +91,13 @@ class FakePc:
     front: each window brought forward, in order. restored: each un-minimised.
     mic: the microphone's endpoint, or None for a PC without one.
     locked, screen_off: how many times each was asked for.
+    outputs: (id, name) for each sound output plugged in; output: the one
+        playing; switched: each output the sound was moved to.
     """
 
     def __init__(self, volume=40, muted=False, brightness=70, session=None,
-                 windows=(), minimised=(), stubborn=False, mic_muted=False, mic=True):
+                 windows=(), minimised=(), stubborn=False, mic_muted=False, mic=True,
+                 outputs=(), output=None):
         self.endpoint = FakeEndpoint(volume / 100, muted)
         self.screens = list(brightness) if isinstance(brightness, (list, tuple)) else [brightness]
         self.session = session
@@ -107,6 +111,9 @@ class FakePc:
         self.restored: list[int] = []
         self.mic = FakeEndpoint(1.0, mic_muted) if mic else None
         self.locked = 0
+        self.outputs = list(outputs)
+        self.output = output
+        self.switched: list[str] = []
         self.screen_off = 0
         self._patches = []
 
@@ -140,6 +147,10 @@ class FakePc:
     def _popen(self, args, *rest, **kwargs):
         self.started.append(args)
         return SimpleNamespace(pid=4242)
+
+    def _set_output(self, device_id):
+        self.switched.append(device_id)
+        self.output = device_id
 
     def _get_microphone(self):
         return None if self.mic is None else SimpleNamespace(EndpointVolume=self.mic)
@@ -190,6 +201,9 @@ class FakePc:
             mock.patch.object(AudioUtilities, "GetSpeakers", self._get_speakers),
             mock.patch.object(AudioUtilities, "GetMicrophone", self._get_microphone),
             mock.patch.object(keys, "top_windows", lambda: list(self.windows)),
+            mock.patch.object(actions, "_list_outputs", lambda: list(self.outputs)),
+            mock.patch.object(actions, "_default_output", lambda: self.output),
+            mock.patch.object(actions, "_set_default_output", self._set_output),
             mock.patch.object(sbc, "get_brightness", self._get_brightness),
             mock.patch.object(sbc, "set_brightness", self._set_brightness),
             mock.patch("subprocess.Popen", self._popen),

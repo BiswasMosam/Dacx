@@ -374,6 +374,7 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     'screenshot' => Icons.screenshot_monitor_rounded,
     'lock' => Icons.lock_outline_rounded,
     'screen_off' => Icons.desktop_access_disabled_outlined,
+    'sound_out' => Icons.speaker_outlined,
     _ => Icons.circle_outlined,
   };
 

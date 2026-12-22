@@ -44,7 +44,8 @@ SPOTIFY = "#1DB954"
 _ICON_FONTS = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", f)
                for f in ("SegoeIcons.ttf", "segmdl2.ttf")]
 GLYPHS = {"mute_mic": "\uE720", "mic_off": "\uF781", "screenshot": "\uE722",
-          "lock": "\uE72E", "screen_off": "\uEA14", "brightness": "\uE706"}
+          "lock": "\uE72E", "screen_off": "\uEA14", "brightness": "\uE706",
+          "sound_out": "\uE7F5"}
 
 S = 3   # drawn at 3x, then scaled down
 

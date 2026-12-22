@@ -29,7 +29,7 @@ class KeySpec {
   /// A sticky-note colour name, or plain.
   final String color;
   final String? page; // media, spotify
-  final String? action; // mute_mic, screenshot, lock, screen_off
+  final String? action; // mute_mic, screenshot, lock, screen_off, sound_out
   final String? combo; // Ctrl+Shift+M, to show
   final String? icon; // the app icon's cache token
   final bool missing; // the app isn't where its key says

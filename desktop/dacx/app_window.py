@@ -504,6 +504,8 @@ class AppWindow(ctk.CTk):
         elif kind == "pc":
             self._choice_fields(area, slot, same, "action",
                                 [(v, k) for k, v in PC_ACTIONS.items()], {"kind": "pc"})
+            if same and same["action"] == "sound_out":
+                self._output_fields(area, slot, same)
         elif kind == "page":
             self._choice_fields(area, slot, same, "page",
                                 [(v, k) for k, v in PAGES.items()], {"kind": "page"})
@@ -570,6 +572,41 @@ class AppWindow(ctk.CTk):
                                      "label": "" if not key or key.get(field) != v else key["label"]})
                           ).grid(row=i // 2, column=i % 2, sticky="ew", padx=(0, 6), pady=(0, 6))
         grid.columnconfigure((0, 1), weight=1)
+
+    def _output_fields(self, area, slot, key):
+        """The outputs a Sound output key moves between. None ticked: every
+        output that is plugged in, except virtual ones (Steam's, say)."""
+        from .actions import _VIRTUAL
+        _caps(area, "Moves between").pack(fill="x", pady=(8, 0))
+        try:
+            outs = self._keys._actions.outputs()
+        except Exception:
+            outs = []
+        if not outs:
+            ctk.CTkLabel(area, text="No sound output is plugged in.", font=(MONO, 10),
+                         text_color=MUTED, anchor="w").pack(fill="x", pady=(6, 0))
+            return
+        def virtual(o):
+            return any(v in o["name"].lower() for v in _VIRTUAL)
+        chosen = key.get("outputs") or [o["id"] for o in outs if not virtual(o)]
+        # Virtual outputs (Steam's) are listed only once someone ticked them.
+        outs = [o for o in outs if not virtual(o) or o["id"] in chosen]
+        boxes = {}
+
+        def save():
+            ids = [i for i, b in boxes.items() if b.get()]
+            self._apply(slot, {**key, "outputs": ids})
+
+        for o in outs:
+            box = ctk.CTkCheckBox(area, text=o["name"] + ("   · playing" if o["on"] else ""),
+                                  font=(UI, 11), text_color=TEXT if o["on"] else MUTED,
+                                  fg_color=ACCENT, hover_color=ACCENT, border_color=LINE,
+                                  checkbox_width=16, checkbox_height=16, corner_radius=3,
+                                  command=save)
+            if o["id"] in chosen:
+                box.select()
+            box.pack(fill="x", pady=(4, 0))
+            boxes[o["id"]] = box
 
     def _app_fields(self, area, slot, key):
         """The App key: every app and game in the Start menu with its icon,
