@@ -442,9 +442,14 @@ class Keys:
                 bring_forward(hwnd)
                 return {"focused": k["id"]}
         subprocess.Popen(
-            # A Store app or a game opens the way the Start menu opens it.
-            ["explorer.exe", program] if listed else program,
+            # A Store app or a game opens the way the Start menu opens it. The
+            # quotes are for cmd, which takes an & or a ^ as its own (and where
+            # there is no space, a bracket or a comma): a program in "Tom &
+            # Jerry" never opened and the phone heard that it had.
+            ["explorer.exe", program] if listed else f'"{program}"',
             shell=not listed,
+            # In its own folder, as from Explorer, not in Dacx's (22 Dec 2026).
+            cwd=None if listed else os.path.dirname(program) or None,
             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
         )
         return {"opened": k["id"]}

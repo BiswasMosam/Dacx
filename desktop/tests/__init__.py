@@ -42,6 +42,7 @@ if sys.platform == "win32":
     _own_desktop()
 
 import asyncio  # noqa: E402,F401  before the Popen trap: asyncio subclasses Popen on import
+import subprocess  # noqa: E402
 import unittest  # noqa: E402
 from unittest import mock  # noqa: E402
 
@@ -148,9 +149,10 @@ def _install():
 
 
 # The real functions a trap replaces, for the tests that drive them on a fake
-# Windows of their own (test_decks.FrontProgram) or against a server of their
-# own on this PC (test_spotify).
+# Windows of their own (test_decks.FrontProgram), against a server of their own
+# on this PC (test_spotify), or with a program of their own (test_keys).
 _real = {"front_program": keys.front_program,
+         "popen": subprocess.Popen,
          "spotify_call": spotipy.Spotify._internal_call,
          "spotify_token": spotipy.oauth2.SpotifyOAuth.get_access_token,
          "spotify_refresh": spotipy.oauth2.SpotifyOAuth.refresh_access_token}

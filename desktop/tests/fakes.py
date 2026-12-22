@@ -165,8 +165,9 @@ class FakePc:
             self.on_wait()
 
     def _popen(self, args, *rest, **kwargs):
-        self.started.append(args)
-        self.log.append(("start", args))
+        program = args.strip('"') if isinstance(args, str) else args    # quoted for the shell
+        self.started.append(program)
+        self.log.append(("start", program))
         return SimpleNamespace(pid=4242)
 
     def _set_output(self, device_id):

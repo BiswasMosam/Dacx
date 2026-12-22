@@ -11,6 +11,7 @@ from unittest import mock
 import spotipy
 
 from dacx.spotify_ctrl import SCOPE
+from tests import _real
 from tests.fakes import FakePc, FakeSession
 from tests.phone import PhoneTest
 
@@ -127,6 +128,35 @@ class AppKeys(PhoneTest):
         reply = self.ask(ws, "launch", appId=r"C:\Windows\System32\cmd.exe")
         self.assertEqual(reply["type"], "error")
         self.assertEqual(self.pc.started, [])
+
+
+class StartedForReal(PhoneTest):
+    """The one test that starts a program: a batch file it wrote itself, in a
+    folder named with the signs cmd keeps for its own use."""
+
+    def prepare(self, user_data):
+        self.folder = os.path.join(user_data, "Tom & Jerry(x86)^2")
+        os.mkdir(self.folder)
+        self.tool = os.path.join(self.folder, "tool.cmd")
+        with open(self.tool, "w") as f:
+            f.write('@cd > "%~dp0started-in.txt"\n')
+        with open(os.path.join(user_data, "apps.json"), "w") as f:
+            json.dump([{"id": "tool", "label": "Tool", "path": self.tool}], f)
+
+    def test_a_program_opens_from_any_folder_and_in_its_own(self):
+        # 22 Dec 2026: cmd cut the path at the &, nothing opened, and the phone
+        # heard "opened". What did open started in Dacx's folder, not its own.
+        started = []
+
+        def popen(*args, **kwargs):
+            started.append(_real["popen"](*args, **kwargs))
+            return started[-1]
+        ws = self.pair()
+        with mock.patch("subprocess.Popen", popen):
+            self.assertEqual(self.ask(ws, "press", keyId="tool")["opened"], "tool")
+        started[0].wait(10)
+        with open(os.path.join(self.folder, "started-in.txt")) as f:
+            self.assertEqual(os.path.realpath(f.read().strip()), os.path.realpath(self.folder))
 
 
 class SpotifyNotLinked(PhoneTest):
