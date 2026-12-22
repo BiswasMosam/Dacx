@@ -264,7 +264,7 @@ class AppWindow(ctk.CTk):
 
         self.bind("<Delete>", self._on_delete_key)
         self.bind("<BackSpace>", self._on_delete_key)
-        self.bind("<Escape>", lambda e: self._select(None))
+        self.bind("<Escape>", self._on_escape)
         self.bind("<KeyPress>", self._on_key_down, add="+")
         self.bind("<KeyRelease>", self._on_key_up, add="+")
 
@@ -496,7 +496,18 @@ class AppWindow(ctk.CTk):
             return
         self._select(src)
 
+    # Tk gives Delete, Backspace and Esc to these alone, never to _on_key_down
+    # as well, so a shortcut being recorded is handed over: Delete took the key
+    # off the deck instead, and Esc closed the panel (22 Dec 2026).
+
+    def _on_escape(self, e):
+        if self._recording:
+            return self._on_key_down(e)
+        self._select(None)
+
     def _on_delete_key(self, e):
+        if self._recording:
+            return self._on_key_down(e)
         if self._sel is None or isinstance(self.focus_get(), (tk.Entry, ctk.CTkEntry)):
             return
         if self._key_in(self._sel):

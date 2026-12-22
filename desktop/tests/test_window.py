@@ -240,3 +240,33 @@ class Names(WindowTest):
         self.type_name("New name")
         self.saved()
         self.assertIn("New name", [w.cget("text") for w in self.all(ctk.CTkLabel)])
+
+
+class RecordingKeys(WindowTest):
+    """Delete takes a key off and Esc closes its panel, but not while a
+    shortcut is being recorded."""
+    main_deck = [shortcut("a", "Mute", CTRL, 0x4D)]
+
+    def record(self, *presses: str):
+        self.click(0)
+        self.button("Record").invoke()
+        for keysym in presses:
+            self.press(keysym)
+
+    def test_delete_and_backspace_can_be_recorded(self):
+        for keysym, vk in (("Delete", 0x2E), ("BackSpace", 0x08)):
+            self.record("Control_L", "Alt_L", keysym)
+            self.assertEqual([k and k["keys"] for k in self.deck.slots()], [[CTRL, ALT, vk]], keysym)
+
+    def test_esc_stops_the_recording_and_nothing_else(self):
+        self.record("Escape")
+        self.assertEqual((self.win._recording, self.win._sel), (False, 0))
+        self.assertEqual(self.deck.slots()[0]["keys"], [CTRL, 0x4D])
+        self.assertTrue(self.button("Record"))
+        self.press("Escape")                    # not recording: closes the panel, as before
+        self.assertIsNone(self.win._sel)
+
+    def test_delete_still_takes_a_key_off(self):
+        self.click(0)
+        self.press("Delete")
+        self.assertEqual(self.deck.slots(), [])
