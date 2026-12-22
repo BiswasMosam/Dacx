@@ -149,18 +149,35 @@ class DeckStore {
     if (r['slots'] == null) return false;
     final next = DeckLayout.fromJson(r);
     if (next == null) return false;
+    final was = deck;
     deck = next;
     _raw
       ..clear()
       ..addAll({'rev': r['rev'], 'slots': r['slots'], if (r['deck'] != null) 'deck': r['deck']});
     final p = await SharedPreferences.getInstance();
     await p.setString('deck', jsonEncode(_raw));
-    // Icons of keys no longer on the deck go.
     final keep = {for (final k in next.slots) ?k?.icon};
+    // An edit: the icons of keys taken off this deck are let go, to be asked
+    // for again if a key comes back. When the PC moves to another deck, the
+    // icons of the one it left stay in memory, so they are there the moment it
+    // returns. (Until 22 Dec 2026 they went without being asked for again, and
+    // two visits to a game's deck left letters on the main one for good.)
+    if (next.deckId == was.deckId) {
+      for (final k in was.slots) {
+        final t = k?.icon;
+        if (t == null || keep.contains(t)) continue;
+        icons.remove(t);
+        _asked.remove(t);
+      }
+    }
+    // The saved copy, for the next start, holds this deck's icons and no others.
     for (final k in p.getKeys().where((k) => k.startsWith('icon.'))) {
       if (!keep.contains(k.substring(5))) await p.remove(k);
     }
-    icons.removeWhere((t, _) => !keep.contains(t));
+    for (final t in keep) {
+      final png = icons[t];
+      if (png != null && !p.containsKey('icon.$t')) await p.setString('icon.$t', base64Encode(png));
+    }
     return true;
   }
 

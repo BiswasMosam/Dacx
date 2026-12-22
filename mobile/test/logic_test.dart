@@ -187,6 +187,22 @@ void main() {
       expect(p.getKeys().where((k) => k.startsWith('icon.')), isEmpty);
     });
 
+    test('a key put back on the deck gets its icon again', () async {
+      final pc = _DeckPc();
+      final whole = pc.deck;
+      final store = DeckStore(pc);
+      await store.refresh(cols: 6, rows: 3);
+      await store.fetchIcons();
+      for (final rev in ['b', 'c']) {
+        pc.deck = {'rev': '$rev-empty', 'slots': <Object?>[]};
+        await store.refresh(cols: 6, rows: 3);
+        pc.deck = {...whole, 'rev': rev};
+        await store.refresh(cols: 6, rows: 3);
+        await store.fetchIcons();
+        expect(store.icons.keys, ['c1'], reason: 'put back at $rev');
+      }
+    });
+
     test('a key of a kind this phone does not know is still read', () {
       final k = KeySpec.fromJson({'id': 'x', 'kind': 'macro', 'label': 'Later'});
       expect(k?.kind, 'macro');

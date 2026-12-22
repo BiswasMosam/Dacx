@@ -52,6 +52,9 @@ class FakeLink extends DeckLink {
 
   bool micMuted = false;
 
+  /// An app's icon as the PC sends it, or null: a program with none to read.
+  String? iconPng;
+
   /// The deck this PC has now; a test swaps it to edit the deck on the PC.
   Map<String, Object> pcDeck = deck;
 
@@ -83,7 +86,7 @@ class FakeLink extends DeckLink {
     }
     return switch ((type, args['action'])) {
       ('deck', 'get') => args['rev'] == pcDeck['rev'] ? {'rev': pcDeck['rev']} : pcDeck,
-      ('deck', 'icon') => {'png': null},
+      ('deck', 'icon') => {'png': iconPng},
       ('brightness', 'get') => {'brightness': 70},
       ('media', 'state') => {
         'volume': 56,
@@ -129,6 +132,19 @@ class FakeLink extends DeckLink {
     };
   }
 }
+
+/// A game's own deck: one key, and none of the main deck's.
+const _hades = {
+  'rev': 'r-hades',
+  'deck': {'id': 'd1', 'name': 'Hades'},
+  'slots': [
+    {'id': 'dash', 'kind': 'shortcut', 'label': 'Dash', 'color': 'plain', 'combo': 'Space'},
+  ],
+};
+
+/// The smallest PNG: one pixel.
+const _dot =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
 const sizes = {
   'phone portrait': Size(392, 850),
@@ -298,13 +314,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
         expect(find.text('MAIN'), findsNothing);
         // The game came to the front on the PC.
-        link.pcDeck = {
-          'rev': 'r-hades',
-          'deck': {'id': 'd1', 'name': 'Hades'},
-          'slots': [
-            {'id': 'dash', 'kind': 'shortcut', 'label': 'Dash', 'color': 'plain', 'combo': 'Space'},
-          ],
-        };
+        link.pcDeck = _hades;
         link.onDeckChanged?.call();
         await tester.pump(const Duration(milliseconds: 300));
         expect(find.text('HADES'), findsOneWidget);
@@ -312,6 +322,31 @@ void main() {
         expect(find.text('MEDIA'), findsNothing);
         await tester.pump(const Duration(milliseconds: 2500));
         expect(find.text('HADES'), findsNothing);
+        await _close(tester);
+      });
+
+      testWidgets('deck: app icons are back at once after a visit to a game\'s deck', (tester) async {
+        // Found 22 Dec 2026: after the second visit the icons never came back,
+        // until the phone's Dacx was started again.
+        final link = FakeLink()..iconPng = _dot;
+        await _show(tester, size, link, const DeckScreen());
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.byType(Image), findsNWidgets(2));
+        for (var visit = 1; visit <= 3; visit++) {
+          link.pcDeck = _hades;
+          link.onDeckChanged?.call();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.text('DASH'), findsOneWidget);
+          expect(find.byType(Image), findsNothing);
+          link.pcDeck = FakeLink.deck;
+          link.onDeckChanged?.call();
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.byType(Image), findsNWidgets(2), reason: 'after visit $visit');
+        }
+        // Each was sent once; the phone kept them, and has them for its next start.
+        expect(link.calls.where((c) => c == 'deck.icon').length, 2);
+        final kept = await SharedPreferences.getInstance();
+        expect(kept.getKeys().where((k) => k.startsWith('icon.')), {'icon.c1', 'icon.g1'});
         await _close(tester);
       });
 
