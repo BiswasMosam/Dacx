@@ -26,6 +26,7 @@ class FakeLink extends DeckLink {
   /// false: a PC from before live keys (0.3.0), which refuses the question.
   final bool livePc;
   int gpu = 56;
+  bool stepFails = false;
   final calls = <String>[];
   final sent = <Map<String, dynamic>>[];
 
@@ -45,6 +46,7 @@ class FakeLink extends DeckLink {
       {'id': 'temp', 'kind': 'live', 'reading': 'gpu_temp', 'label': 'GPU temp', 'color': 'plain'},
       {'id': 'time', 'kind': 'live', 'reading': 'clock', 'label': 'Clock', 'color': 'yellow'},
       {'id': 'out', 'kind': 'pc', 'action': 'sound_out', 'label': 'Sound output', 'color': 'plain'},
+      {'id': 'call', 'kind': 'steps', 'label': 'Start a call', 'color': 'pink', 'count': 4},
     ],
   };
 
@@ -66,6 +68,9 @@ class FakeLink extends DeckLink {
       throw DeckError("Gone isn't at C:\\Gone.exe. Fix it in Dacx on your PC.");
     }
     if (type == 'press' && args['keyId'] == 'mic') return {'micMuted': micMuted = !micMuted};
+    if (type == 'press' && args['keyId'] == 'call' && stepFails) {
+      throw DeckError("Step 2 of 4: Zoom isn't at C:\\Zoom.exe. Fix it in Dacx on your PC.");
+    }
     if (type == 'deck' && args['action'] == 'live') {
       if (!livePc) throw DeckError('Unknown deck action: live');
       return {
@@ -292,6 +297,20 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
         expect(link.calls, contains('press.out'));
         expect(link.calls.where((c) => c == 'deck.live').length, before + 1);
+        await _close(tester);
+      });
+
+      testWidgets('deck: a Steps key presses by its id, and a step that fails says which', (tester) async {
+        final link = FakeLink();
+        await _show(tester, size, link, const DeckScreen());
+        expect(find.byIcon(Icons.format_list_numbered_rounded), findsOneWidget);
+        await tester.tap(find.text('START A CALL'));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(link.sent.last, {'type': 'press', 'keyId': 'call'});
+        link.stepFails = true;
+        await tester.tap(find.text('START A CALL'));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.textContaining('Step 2 of 4'), findsOneWidget);
         await _close(tester);
       });
 

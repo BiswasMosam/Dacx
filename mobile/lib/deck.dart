@@ -19,11 +19,12 @@ class KeySpec {
     this.icon,
     this.missing = false,
     this.reading,
+    this.count,
   });
 
   final String id;
 
-  /// page, app, pc, shortcut, brightness or live.
+  /// page, app, pc, shortcut, brightness, live or steps.
   final String kind;
   final String label;
 
@@ -35,6 +36,7 @@ class KeySpec {
   final String? icon; // the app icon's cache token
   final bool missing; // the app isn't where its key says
   final String? reading; // a live key's: gpu_temp, gpu_load, cpu, ram, clock
+  final int? count; // a Steps key's number of steps; what they do stays on the PC
 
   /// Its face shows something the PC reads every two seconds: a live key's
   /// number, or the output a Sound output key is playing on.
@@ -56,6 +58,7 @@ class KeySpec {
       icon: s('icon'),
       missing: raw['missing'] == true,
       reading: s('reading'),
+      count: raw['count'] is int ? raw['count'] as int : null,
     );
   }
 }

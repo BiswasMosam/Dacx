@@ -97,6 +97,9 @@ class FakePc:
     gpu: (°C, load %) of the NVIDIA card, or None for a PC without one.
     cpu: the share of time the cores are busy, 0 to 1. memory: % in use.
     clock: (hour, minute) on the PC; clock24: Windows shows 24 hours.
+    log: everything above that a key did, in order, for Steps keys: ("start",
+        program), ("key", vk) for each key let go, ("lock",), ("wait", seconds).
+    on_wait: called at a Steps key's wait, in place of sleeping.
     """
 
     def __init__(self, volume=40, muted=False, brightness=70, session=None,
@@ -121,6 +124,8 @@ class FakePc:
         self.switched: list[str] = []
         self.gpu, self.cpu, self.memory = gpu, cpu, memory
         self.clock, self.clock24 = clock, clock24
+        self.log: list[tuple] = []
+        self.on_wait = None
         self._ticks = self._idle = 0   # the cores' clocks, in 100 ns: one second a read
         self.screen_off = 0
         self._patches = []
@@ -151,9 +156,17 @@ class FakePc:
 
     def _keybd_event(self, vk, scan, flags, extra):
         self.keys.append((vk, flags))
+        if flags & keys.KEYEVENTF_KEYUP:
+            self.log.append(("key", vk))
+
+    def _pause(self, seconds):
+        self.log.append(("wait", seconds))
+        if self.on_wait:
+            self.on_wait()
 
     def _popen(self, args, *rest, **kwargs):
         self.started.append(args)
+        self.log.append(("start", args))
         return SimpleNamespace(pid=4242)
 
     def _set_output(self, device_id):
@@ -190,6 +203,7 @@ class FakePc:
 
     def _lock(self):
         self.locked += 1
+        self.log.append(("lock",))
         return 1
 
     def _post_message(self, hwnd, msg, wparam, lparam):
@@ -227,6 +241,7 @@ class FakePc:
             mock.patch.object(live, "_clock_24h", lambda: self.clock24),
             mock.patch.object(live, "_now", self._now),
             mock.patch.object(live, "_wait", lambda s: None),
+            mock.patch.object(keys, "_pause", self._pause),
             mock.patch.object(sbc, "get_brightness", self._get_brightness),
             mock.patch.object(sbc, "set_brightness", self._set_brightness),
             mock.patch("subprocess.Popen", self._popen),

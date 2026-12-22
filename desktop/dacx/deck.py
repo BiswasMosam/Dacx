@@ -26,7 +26,13 @@ from .live import READINGS
 PAGES = {"media": "Media", "spotify": "Spotify"}
 PC_ACTIONS = {"mute_mic": "Mute mic", "screenshot": "Screenshot",
               "lock": "Lock", "screen_off": "Screen off", "sound_out": "Sound output"}
-KINDS = ("page", "app", "pc", "shortcut", "brightness", "live")
+KINDS = ("page", "app", "pc", "shortcut", "brightness", "live", "steps")
+# A Steps key (Dacx-plan E3): up to 8 steps, run in order on one press. The
+# waits stay under the phone's 8 s wait for an answer, so it hears how it went.
+STEP_KINDS = ("app", "pc", "shortcut", "wait")
+MAX_STEPS = 8
+WAIT_MS = (100, 5000)
+MAX_WAIT_MS = 6000
 # Sticky-note colours (docs/standards: the canvas look). "plain" is the dark key.
 COLORS = ("plain", "orange", "yellow", "pink", "green", "blue")
 MAX_SLOTS = 60
@@ -152,7 +158,30 @@ def clean_key(k) -> dict:
             raise ValueError(f"Unknown reading: {k.get('reading')}")
         out["reading"] = k["reading"]
         out["label"] = label or READINGS[k["reading"]]
+    elif kind == "steps":
+        steps = k.get("steps")
+        if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
+            raise ValueError("A Steps key has 1 to 8 steps")
+        out["steps"] = [clean_step(s) for s in steps]
+        if sum(s.get("ms", 0) for s in out["steps"]) > MAX_WAIT_MS:
+            raise ValueError("The waits add up to more than 6 seconds")
+        out["label"] = label or "Steps"
     return out
+
+
+def clean_step(s) -> dict:
+    """One step of a Steps key as it may be kept: a key without its own id
+    and colour, or a wait."""
+    if not isinstance(s, dict) or s.get("kind") not in STEP_KINDS:
+        raise ValueError("A step is an app, a PC action, a shortcut or a wait")
+    if s["kind"] == "wait":
+        ms = s.get("ms")
+        if not (isinstance(ms, int) and not isinstance(ms, bool) and WAIT_MS[0] <= ms <= WAIT_MS[1]):
+            raise ValueError("A wait is 0.1 to 5 seconds")
+        return {"kind": "wait", "ms": ms}
+    step = clean_key({**s, "id": None})
+    del step["id"], step["color"]
+    return step
 
 
 def public_key(k: dict) -> dict:
@@ -165,6 +194,8 @@ def public_key(k: dict) -> dict:
         out["action"] = k["action"]
     elif k["kind"] == "live":
         out["reading"] = k["reading"]
+    elif k["kind"] == "steps":
+        out["count"] = len(k["steps"])      # what each step does stays on the PC
     elif k["kind"] == "shortcut":
         out["combo"] = combo_text(k["keys"])
     elif k["kind"] == "app":

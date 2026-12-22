@@ -45,7 +45,7 @@ _ICON_FONTS = [os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", f)
                for f in ("SegoeIcons.ttf", "segmdl2.ttf")]
 GLYPHS = {"mute_mic": "\uE720", "mic_off": "\uF781", "screenshot": "\uE722",
           "lock": "\uE72E", "screen_off": "\uEA14", "brightness": "\uE706",
-          "sound_out": "\uE7F5"}
+          "sound_out": "\uE7F5", "steps": "\uE8FD"}
 
 S = 3   # drawn at 3x, then scaled down
 
@@ -165,6 +165,10 @@ def render(key: dict, size: int, icon_png: Optional[bytes] = None,
         _centre_text(d, art, text, f, _rgba(fg))
     elif kind == "live":
         _reading(d, art, live, fg, fill)
+    elif kind == "steps":
+        f = _icon_font(int(side * 0.62))
+        if f:
+            _centre_text(d, art, GLYPHS["steps"], f, _rgba(fg))
     elif kind == "brightness":
         cx, cy, r = (ax0 + ax1) / 2, (ay0 + ay1) / 2, side * 0.42
         d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=_rgba(KNOB), outline=_rgba("#FFFFFF", 20), width=S)

@@ -31,7 +31,7 @@ from PIL import Image, ImageTk
 
 from . import apps
 from . import keyface as kf
-from .deck import PAGES, PC_ACTIONS, MODIFIERS
+from .deck import PAGES, PC_ACTIONS, MODIFIERS, MAX_STEPS, combo_text
 from .live import READINGS
 
 if TYPE_CHECKING:
@@ -59,7 +59,9 @@ UI       = "Segoe UI"
 ICON = os.path.join(os.path.dirname(__file__), "assets", "dacx.ico")
 PHONE_COLOURS = ("yellow", "pink", "blue", "green")
 KINDS = [("App", "app"), ("PC", "pc"), ("Shortcut", "shortcut"),
-         ("Brightness", "brightness"), ("Live", "live"), ("Page", "page")]
+         ("Brightness", "brightness"), ("Live", "live"), ("Steps", "steps"), ("Page", "page")]
+# The lengths a wait in a Steps key steps through with its - and + buttons.
+WAITS = (100, 250, 500, 1000, 1500, 2000, 3000, 4000, 5000)
 
 
 def _use_dacx_icon(win):
@@ -369,7 +371,7 @@ class AppWindow(ctk.CTk):
         key = slots[self._sel] if self._sel < len(slots) else None
         if not key:
             return "EMPTY"
-        return {"app": "APP", "pc": "PC", "shortcut": "SHORTCUT", "live": "LIVE",
+        return {"app": "APP", "pc": "PC", "shortcut": "SHORTCUT", "live": "LIVE", "steps": "STEPS",
                 "brightness": "BRIGHTNESS", "page": "PAGE"}.get(key["kind"], "KEY")
 
     def _selection(self, slot: int, color: str, tag: Optional[str] = None):
@@ -479,6 +481,25 @@ class AppWindow(ctk.CTk):
 
     # ── Panel: the selected slot ──────────────────────────────────────────────
 
+    def _kind_wall(self, parent, slot: int, kind: Optional[str]):
+        """The kinds laid like bricks: a row of four, then three set half a
+        brick in, with a thin gap for mortar. Every brick is two of eight
+        equal columns wide."""
+        wall = ctk.CTkFrame(parent, fg_color="transparent")
+        for c in range(8):
+            wall.grid_columnconfigure(c, weight=1, uniform="brick")
+        for i, (name, value) in enumerate(KINDS):
+            row, col = (0, 2 * i) if i < 4 else (1, 2 * (i - 4) + 1)
+            on = value == kind
+            ctk.CTkButton(
+                wall, text=name, font=(UI, 11), height=30, corner_radius=4,
+                fg_color=ACCENT if on else FIELD, hover_color=ACCENT if on else LINE,
+                text_color=TEXT, border_width=0,
+                command=lambda v=value: self._show_slot_panel(slot, v),
+            ).grid(row=row, column=col, columnspan=2, sticky="ew",
+                   padx=2, pady=(0 if row == 0 else 4, 0))
+        return wall
+
     def _show_slot_panel(self, slot: int, kind: Optional[str] = None):
         self._clear_body()
         key = self._key_in(slot)
@@ -494,14 +515,7 @@ class AppWindow(ctk.CTk):
                      text_color=TEXT, anchor="w").pack(fill="x", pady=(10, 14))
 
         _caps(b, "What it does").pack(fill="x")
-        seg = ctk.CTkSegmentedButton(
-            b, values=[k for k, _ in KINDS], font=(UI, 11), height=30,
-            fg_color=FIELD, selected_color=ACCENT, selected_hover_color=ACCENT,
-            unselected_color=FIELD, unselected_hover_color=LINE, text_color=TEXT,
-            command=lambda v: self._show_slot_panel(slot, dict(KINDS)[v]))
-        seg.pack(fill="x", pady=(6, 14))
-        if kind:
-            seg.set(next(k for k, v in KINDS if v == kind))
+        self._kind_wall(b, slot, kind).pack(fill="x", pady=(6, 14))
 
         area = ctk.CTkFrame(b, fg_color="transparent")
         area.pack(fill="x")
@@ -527,6 +541,8 @@ class AppWindow(ctk.CTk):
                     else "Read every two seconds while the deck is on your phone.")
             ctk.CTkLabel(area, text=note, font=(UI, 12), text_color=MUTED, justify="left",
                          anchor="w", wraplength=290).pack(fill="x", pady=(4, 0))
+        elif kind == "steps":
+            self._steps_fields(area, slot, same)
         elif kind == "brightness":
             if not same:
                 self.after(0, lambda: self._apply(slot, {"kind": "brightness"}))
@@ -575,7 +591,10 @@ class AppWindow(ctk.CTk):
                           command=lambda n=name: self._apply(slot, {**key, "color": n})
                           ).pack(side="left", padx=(0, 8))
 
-    def _choice_fields(self, area, slot, key, field, choices, base):
+    def _choice_fields(self, area, slot, key, field, choices, base, done=None):
+        """done: what to do with the key made (a Steps key's step); by
+        default it is saved in the slot."""
+        done = done or (lambda k: self._apply(slot, k))
         grid = ctk.CTkFrame(area, fg_color="transparent")
         grid.pack(fill="x")
         for i, (text, value) in enumerate(choices):
@@ -583,8 +602,8 @@ class AppWindow(ctk.CTk):
             ctk.CTkButton(grid, text=text, height=34, corner_radius=4,
                           fg_color=ACCENT if on else FIELD, hover_color=ACCENT if on else LINE,
                           text_color=TEXT, font=(UI, 12),
-                          command=lambda v=value: self._apply(
-                              slot, {**(key or {}), **base, field: v,
+                          command=lambda v=value: done(
+                              {**(key or {}), **base, field: v,
                                      "label": "" if not key or key.get(field) != v else key["label"]})
                           ).grid(row=i // 2, column=i % 2, sticky="ew", padx=(0, 6), pady=(0, 6))
         grid.columnconfigure((0, 1), weight=1)
@@ -624,7 +643,136 @@ class AppWindow(ctk.CTk):
             box.pack(fill="x", pady=(4, 0))
             boxes[o["id"]] = box
 
-    def _app_fields(self, area, slot, key):
+    # ── Steps keys (Dacx-plan E3) ─────────────────────────────────────────────
+
+    @staticmethod
+    def _step_text(s: dict) -> str:
+        if s["kind"] == "wait":
+            return f"Wait {s['ms'] / 1000:g} s"
+        if s["kind"] == "app":
+            return f"Open {s['label']}"
+        if s["kind"] == "shortcut":
+            return combo_text(s["keys"])
+        return PC_ACTIONS.get(s.get("action"), "PC action")
+
+    def _steps_fields(self, area, slot, key):
+        """A Steps key: its steps top to bottom, each to edit, move or take
+        out, and buttons to add one. A wait has its own - and +."""
+        steps = list(key["steps"]) if key else []
+
+        def save(new_steps) -> bool:
+            return self._apply(slot, {**(key or {}), "kind": "steps", "steps": new_steps})
+
+        def move(i, d):
+            s = list(steps)
+            s[i], s[i + d] = s[i + d], s[i]
+            save(s)
+
+        def wait(i, d):
+            ms = steps[i]["ms"]
+            at = min(range(len(WAITS)), key=lambda j: abs(WAITS[j] - ms))
+            j = max(0, min(len(WAITS) - 1, at + d))
+            save(steps[:i] + [{"kind": "wait", "ms": WAITS[j]}] + steps[i + 1:])
+
+        _caps(area, f"Steps · {len(steps)} of {MAX_STEPS}" if steps else "Steps").pack(fill="x")
+        small = dict(width=24, height=24, corner_radius=3, fg_color="transparent", hover_color=LINE,
+                     text_color=MUTED, font=(UI, 12))
+        # Three rows show; more scroll, so the label and colour stay in the panel.
+        holder = area
+        if len(steps) > 3:
+            holder = ctk.CTkScrollableFrame(area, height=3 * 34, fg_color="transparent",
+                                            scrollbar_button_color=LINE, scrollbar_button_hover_color=MUTED)
+            # customtkinter 5.2.2: the scrollbar's own 200 px holds the box open.
+            holder._scrollbar.configure(height=3 * 34)
+            holder.pack(fill="x")
+        elif steps:
+            holder = ctk.CTkFrame(area, fg_color="transparent")
+            holder.pack(fill="x")
+        for i, s in enumerate(steps):
+            row = ctk.CTkFrame(holder, fg_color=FIELD, corner_radius=4)
+            row.pack(fill="x", pady=(4, 0))
+            ctk.CTkLabel(row, text=f"{i + 1:02d}", width=24, font=(MONO, 10, "bold"),
+                         text_color=MUTED).pack(side="left", padx=(8, 2))
+            if s["kind"] == "wait":
+                ctk.CTkLabel(row, text=self._step_text(s), font=(UI, 12), text_color=TEXT,
+                             anchor="w").pack(side="left", fill="x", expand=True, padx=(4, 0), pady=2)
+            else:
+                ctk.CTkButton(row, text=self._step_text(s), anchor="w", height=26, corner_radius=3,
+                              fg_color="transparent", hover_color=LINE, text_color=TEXT, font=(UI, 12),
+                              command=lambda i=i: self._show_step_panel(slot, key, i, steps[i]["kind"])
+                              ).pack(side="left", fill="x", expand=True, pady=2)
+            if len(steps) > 1:
+                ctk.CTkButton(row, text="✕", command=lambda i=i: save(steps[:i] + steps[i + 1:]),
+                              **small).pack(side="right", padx=(0, 6))
+            if i < len(steps) - 1:
+                ctk.CTkButton(row, text="↓", command=lambda i=i: move(i, 1), **small).pack(side="right")
+            if i > 0:
+                ctk.CTkButton(row, text="↑", command=lambda i=i: move(i, -1), **small).pack(side="right")
+            if s["kind"] == "wait":
+                ctk.CTkButton(row, text="+", command=lambda i=i: wait(i, 1), **small).pack(side="right")
+                ctk.CTkButton(row, text="−", command=lambda i=i: wait(i, -1), **small).pack(side="right")
+
+        if len(steps) < MAX_STEPS:
+            _caps(area, "Add a step").pack(fill="x", pady=(10, 0))
+            grid = ctk.CTkFrame(area, fg_color="transparent")
+            grid.pack(fill="x", pady=(6, 0))
+            adds = [("App", lambda: self._show_step_panel(slot, key, None, "app")),
+                    ("PC action", lambda: self._show_step_panel(slot, key, None, "pc")),
+                    ("Shortcut", lambda: self._show_step_panel(slot, key, None, "shortcut")),
+                    ("Wait", lambda: save(steps + [{"kind": "wait", "ms": 500}]))]
+            for i, (text, fn) in enumerate(adds):
+                ctk.CTkButton(grid, text=text, height=30, corner_radius=4, fg_color=FIELD,
+                              hover_color=LINE, text_color=TEXT, font=(UI, 12), command=fn
+                              ).grid(row=0, column=i, sticky="ew", padx=(0, 6 if i < 3 else 0))
+            grid.columnconfigure((0, 1, 2, 3), weight=1)
+
+    def _show_step_panel(self, slot: int, key: Optional[dict], index: Optional[int], kind: str):
+        """Picks what one step of a Steps key does, with the same picker,
+        buttons or recorder as a key of that kind. index None adds a step."""
+        self._clear_body()
+        b = self._body
+        steps = list(key["steps"]) if key else []
+        step = steps[index] if index is not None else None
+        n = (index if index is not None else len(steps)) + 1
+
+        def back():
+            self._show_slot_panel(slot, "steps")
+
+        def done(new: dict):
+            s = {k: v for k, v in new.items() if k not in ("id", "color")}
+            steps2 = list(steps)
+            if index is None:
+                steps2.append(s)
+            else:
+                steps2[index] = s
+            self._apply(slot, {**(key or {}), "kind": "steps", "steps": steps2})
+
+        head = ctk.CTkFrame(b, fg_color="transparent")
+        head.pack(fill="x", pady=(6, 0))
+        _caps(head, f"Slot {slot + 1:02d} · step {n:02d}", TEXT).pack(side="left")
+        ctk.CTkButton(head, text="Back", width=60, height=24, corner_radius=4, fg_color=FIELD,
+                      hover_color=LINE, text_color=TEXT, font=(UI, 11), command=back).pack(side="right")
+        title = {"app": "An app", "pc": "A PC action", "shortcut": "A shortcut"}[kind]
+        ctk.CTkLabel(b, text=title, font=(UI, 20, "bold"), text_color=TEXT,
+                     anchor="w").pack(fill="x", pady=(10, 4 if kind == "app" else 14))
+        if kind == "app":
+            # Not obvious: the step after "Open" lands in whatever is in front.
+            ctk.CTkLabel(b, text="A wait after it lets the next step reach the app.", font=(UI, 11),
+                         text_color=MUTED, anchor="w").pack(fill="x", pady=(0, 10))
+        area = ctk.CTkFrame(b, fg_color="transparent")
+        area.pack(fill="x")
+        if kind == "app":
+            self._app_fields(area, slot, step, done=done)
+        elif kind == "pc":
+            self._choice_fields(area, slot, step, "action", [(v, k) for k, v in PC_ACTIONS.items()],
+                                {"kind": "pc"}, done=done)
+        elif kind == "shortcut":
+            self._shortcut_fields(area, slot, step, done=done, back=back)
+        self._err = ctk.CTkLabel(b, text="", font=(MONO, 10), text_color=kf.WARN,
+                                 anchor="w", justify="left", wraplength=290)
+        self._err.pack(fill="x", pady=(10, 0))
+
+    def _app_fields(self, area, slot, key, done=None):
         """The App key: every app and game in the Start menu with its icon,
         to click (22 Dec 2026). Browse, or a path typed in the search, is
         for a program the Start menu doesn't have."""
@@ -645,7 +793,7 @@ class AppWindow(ctk.CTk):
             if not key or key.get("path") != p:
                 new["label"] = label
             self._picker_keep = (slot, cv.yview()[0])
-            self._apply(slot, new)
+            (done or (lambda k: self._apply(slot, k)))(new)
 
         def browse():
             p = filedialog.askopenfilename(parent=self, title="Choose a program",
@@ -856,7 +1004,7 @@ class AppWindow(ctk.CTk):
 
     # ── Shortcut recording ────────────────────────────────────────────────────
 
-    def _shortcut_fields(self, area, slot, key):
+    def _shortcut_fields(self, area, slot, key, done=None, back=None):
         _caps(area, "Keys").pack(fill="x")
         self._combo = ctk.CTkLabel(area, text=self._combo_of(key) if key else "None yet",
                                    font=(MONO, 18, "bold"), text_color=TEXT if key else MUTED, anchor="w")
@@ -864,7 +1012,7 @@ class AppWindow(ctk.CTk):
         self._rec_btn = ctk.CTkButton(area, text="Record", height=34, corner_radius=4,
                                       fg_color=ACCENT, hover_color=ACCENT, text_color="#FFFFFF",
                                       font=(UI, 12, "bold"),
-                                      command=lambda: self._start_recording(slot, key))
+                                      command=lambda: self._start_recording(slot, key, done, back))
         self._rec_btn.pack(fill="x")
 
     @staticmethod
@@ -872,8 +1020,9 @@ class AppWindow(ctk.CTk):
         from .deck import combo_text
         return combo_text(key["keys"])
 
-    def _start_recording(self, slot, key):
-        self._recording = (slot, key)
+    def _start_recording(self, slot, key, done=None, back=None):
+        self._recording = (slot, key, done or (lambda k: self._apply(slot, k)),
+                           back or (lambda: self._show_slot_panel(slot, "shortcut")))
         self._held = set()
         self.focus_force()
         self._cv.focus_set()
@@ -885,13 +1034,12 @@ class AppWindow(ctk.CTk):
             return
         vk = e.keycode
         if vk == 0x1B:                      # Esc
-            slot, key = self._recording
-            self._show_slot_panel(slot, "shortcut")
+            self._recording[3]()
             return "break"
         if vk in MODIFIERS:
             self._held.add(vk)
             return "break"
-        slot, key = self._recording
+        slot, key, done, _ = self._recording
         self._recording = False
         # Left and right modifiers are kept as the plain one: either works.
         plain = {0xA0: 0x10, 0xA1: 0x10, 0xA2: 0x11, 0xA3: 0x11, 0xA4: 0x12, 0xA5: 0x12, 0x5C: 0x5B}
@@ -899,7 +1047,7 @@ class AppWindow(ctk.CTk):
         new = {**(key or {}), "kind": "shortcut", "keys": mods + [vk]}
         if key and key.get("label") == self._combo_of(key):
             new["label"] = ""               # a label that was the old combination follows it
-        self._apply(slot, new)
+        done(new)
         return "break"
 
     def _on_key_up(self, e):

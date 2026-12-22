@@ -353,6 +353,16 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
             icon: _Combo(k.combo ?? '', color: ink),
           ),
         );
+      case 'steps':
+        return DeckKey(
+          face: face,
+          onTap: () => _press(k),
+          child: NoteFace(
+            label: k.label,
+            color: ink,
+            icon: _Glyph(Icons.format_list_numbered_rounded, color: ink),
+          ),
+        );
       case 'live':
         return DeckKey(
           face: face,

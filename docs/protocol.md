@@ -105,6 +105,7 @@ A press is `{"type": "press", "keyId": "a41f09c2"}`. What comes back depends on 
 | `brightness` | Nothing: the phone turns it with the `brightness` command | `brightness` |
 | `live` | Nothing: `reading` is `gpu_temp`, `gpu_load`, `cpu`, `ram` or `clock` | `live`: its reading |
 | `page` | Nothing: Media and Spotify are pages on the phone. The press only shows in the PC window | `page` |
+| `steps` | Runs up to 8 steps in order, each an `app`, `pc` or `shortcut` step or a wait of 100 to 5000 ms (6 s of waits in all). The phone is sent only `count`, never the steps. A step that fails stops the rest, and the error says which (`Step 2 of 4: …`); a second press while it runs is refused | `ran`: the key's id, `steps`: how many ran |
 
 ## Commands
 

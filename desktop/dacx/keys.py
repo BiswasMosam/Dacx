@@ -6,6 +6,7 @@ What a key does on the PC when the phone presses it, by kind:
     shortcut    holds the recorded keys down and lets them go, in order
     brightness  (the phone turns it with the brightness command)
     live        nothing: its face is a reading (live.py), asked for apart
+    steps       each of its steps in order: an app, a PC action, a shortcut or a wait
     page        nothing here: Media and Spotify are pages on the phone
 
 Every call that reaches Windows is trapped in the tests (tests/__init__.py)
@@ -18,6 +19,8 @@ import io
 import os
 import subprocess
 import sys
+import threading
+import time
 from ctypes import wintypes as wt
 from typing import Optional
 
@@ -69,6 +72,8 @@ if sys.platform == "win32":
     _g32.GetDIBits.argtypes = [wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p,
                                ctypes.c_void_p, wt.UINT]
     _g32.DeleteObject.argtypes = [wt.HANDLE]
+
+_pause = time.sleep        # a Steps key's wait; the tests record it instead
 
 # The desktop and the taskbar belong to explorer.exe, but they are not the
 # File Explorer window an Explorer key should bring forward.
@@ -266,6 +271,8 @@ class Keys:
         self._actions = actions
         self._icons: dict[str, Optional[bytes]] = {}
         self.live = Live()
+        self._running: set = set()          # Steps keys part way through
+        self._running_lock = threading.Lock()
 
     # ── The deck, for the phone ───────────────────────────────────────────────
 
@@ -337,7 +344,36 @@ class Keys:
             return {"sent": k["id"]}
         if kind == "live":
             return {"live": self.live.read(k["reading"])}
+        if kind == "steps":
+            return self.run_steps(k)
         raise ValueError(f"Unknown kind of key: {kind}")
+
+    def run_steps(self, k: dict) -> dict:
+        """Runs a Steps key's steps in order and stops at the first that
+        fails, saying which. A second press while it runs is refused, so two
+        runs never type into each other."""
+        with self._running_lock:
+            if k["id"] in self._running:
+                raise RuntimeError(f"{k['label']} is still running")
+            self._running.add(k["id"])
+        try:
+            steps = k["steps"]
+            for i, s in enumerate(steps, 1):
+                try:
+                    if s["kind"] == "wait":
+                        _pause(s["ms"] / 1000)
+                    elif s["kind"] == "app":
+                        self.open_app({**s, "id": k["id"]})
+                    elif s["kind"] == "pc":
+                        self.pc_action(s["action"], s)
+                    elif s["kind"] == "shortcut":
+                        press_keys(s["keys"])
+                except Exception as e:
+                    raise RuntimeError(f"Step {i} of {len(steps)}: {e}") from e
+            return {"ran": k["id"], "steps": len(steps)}
+        finally:
+            with self._running_lock:
+                self._running.discard(k["id"])
 
     def launch(self, app_id: str) -> dict:
         """The 0.2.0 launch command, for an app key named by its id."""

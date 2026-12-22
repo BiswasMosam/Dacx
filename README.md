@@ -27,7 +27,7 @@ The whole screen is keys, edge to edge. Turn the phone and the grid rearranges i
 
 Keys show what is happening on the PC: Media lights up while something plays, and Spotify wears the current album art.
 
-You fill the deck on the PC. Click a slot in the Dacx window and choose what it does: open an app or a game, picked by its icon from everything in your Start menu (or brought to the front if it is open already), mute the mic, take a screenshot, lock the PC, turn the screen off, press any key combination you record, turn the brightness, move the sound to the next speaker or headset, or show a live reading: GPU temperature and load, CPU, memory or the clock, read every two seconds. Drag a key to move it. The phone changes the moment you do.
+You fill the deck on the PC. Click a slot in the Dacx window and choose what it does: open an app or a game, picked by its icon from everything in your Start menu (or brought to the front if it is open already), mute the mic, take a screenshot, lock the PC, turn the screen off, press any key combination you record, turn the brightness, move the sound to the next speaker or headset, or show a live reading: GPU temperature and load, CPU, memory or the clock, read every two seconds. A Steps key runs several of these in order with waits between, up to eight in all. Drag a key to move it. The phone changes the moment you do.
 
 <p align="center">
   <img src="docs/screens/pc_window.jpg" width="100%" alt="The Dacx window on the PC: the same deck laid out 7 by 3, the Copy key picked in an orange selection box, and a side panel to set what it does, its keys, label and colour.">
