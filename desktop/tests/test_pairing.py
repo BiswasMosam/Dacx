@@ -61,7 +61,7 @@ class Pairing(PhoneTest):
         self.server.stop()
 
         # The same settings folder, a new process: a new code, the same phones.
-        server, _, _ = main.build(self.user_data, port=0, host="127.0.0.1")
+        server, *_ = main.build(self.user_data, port=0, host="127.0.0.1")
         server.start_background()
         self.assertTrue(server.wait_ready())
         self.addCleanup(server.stop)

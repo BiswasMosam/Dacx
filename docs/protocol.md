@@ -52,6 +52,45 @@ The phone follows only an answer whose `pc` is the id it was given at sign-in. I
 
 Nothing in this is secret, and nothing in it proves the answer came from the PC. Someone on the same WiFi could answer in the PC's place while it is away, and the phone would send them its key. Dacx already trusts the home network that far: the key travels over it in the clear.
 
+## The deck
+
+The keys live on the PC, in `%APPDATA%\Dacx\deck.json`, and are edited in the PC window. The phone asks for them, draws them, and presses a key by its id alone. A path or a key combination never comes from the phone, so nothing it sends is run as one.
+
+```json
+{"type": "deck", "action": "get", "rev": "3f9a1c0b2d4e", "cols": 6, "rows": 3}
+```
+
+`cols` and `rows` are the grid the phone lays the keys out in, so the PC window can show the same one. `rev` is the deck the phone already has: if nothing changed, the reply is `{"rev": "3f9a1c0b2d4e"}` alone. Otherwise:
+
+```json
+{"rev": "8b20e7aa915c", "slots": [
+  {"id": "media", "kind": "page", "page": "media", "label": "Media", "color": "violet"},
+  {"id": "a41f09c2", "kind": "app", "label": "Chrome", "color": "plain", "icon": "5e0c8d1f7a2b", "missing": false},
+  null,
+  {"id": "mic", "kind": "pc", "action": "mute_mic", "label": "Mute mic", "color": "plain"},
+  {"id": "77d0be13", "kind": "shortcut", "label": "Ctrl+Shift+M", "combo": "Ctrl+Shift+M", "color": "pink"},
+  {"id": "bright", "kind": "brightness", "label": "Brightness", "color": "plain"}
+]}
+```
+
+Slots are in reading order and `null` is an empty slot. `color` is a sticky-note colour (`plain`, `violet`, `yellow`, `green`, `pink`, `blue`, `orange`). `icon` is a token for caching an app's icon, which comes from `{"type": "deck", "action": "icon", "keyId": "a41f09c2"}` as `{"png": "<base64>"}`, or `null` when the program has none to read. `missing` means the app isn't where its key says.
+
+After an edit in the PC window, the PC tells every phone at once, and the phone asks for the deck:
+
+```json
+{"type": "deck_changed"}
+```
+
+A press is `{"type": "press", "keyId": "a41f09c2"}`. What comes back depends on the kind:
+
+| `kind` | What the PC does | Reply |
+|---|---|---|
+| `app` | Brings the program's window forward (restoring it if minimised), or opens it | `focused` or `opened`: the key's id |
+| `pc` | `mute_mic` toggles the default microphone; `screenshot` presses Win+Print Screen; `lock` locks; `screen_off` turns the screens off | `micMuted`, or `done` |
+| `shortcut` | Holds the recorded keys down in order and lets them go in reverse | `sent` |
+| `brightness` | Nothing: the phone turns it with the `brightness` command | `brightness` |
+| `page` | Nothing: Media and Spotify are pages on the phone. The press only shows in the PC window | `page` |
+
 ## Commands
 
 After signing in, every command may carry an `"id"`, which comes back on its reply (`{"type": "result", …, "id": 7}` or `{"type": "error", "message": "…", "id": 7}`).
@@ -61,14 +100,16 @@ After signing in, every command may carry an `"id"`, which comes back on its rep
 | `media` | `state` | | `volume`, `muted`, `session` (`app`, `title`, `artist`, `playing`) |
 | `media` | `play` · `pause` · `play_pause` · `next` · `prev` | | `session` |
 | `volume` | `set` · `up` · `down` · `mute` | `value` / `step` | `volume` or `muted` |
-| `brightness` | `set` · `up` · `down` | `value` / `step` | `brightness` |
+| `brightness` | `get` · `set` · `up` · `down` | `value` / `step` | `brightness` |
 | `spotify` | `status` | | `authorized`, `spotify` (track, art, progress, shuffle, repeat, device…) |
 | `spotify` | `play` · `pause` · `next` · `previous` | | `spotify` |
 | `spotify` | `seek` · `volume` | `position` (ms) · `value` (0 to 100) | `spotify` |
 | `spotify` | `shuffle` · `repeat` | `value`: `true/false` · `off/context/track` | `spotify` |
 | `spotify` | `queue` · `devices` | | `current` + `queue` · `devices` |
 | `spotify` | `transfer` | `deviceId` | `spotify` |
-| `launch` | | `appId` | `launched` |
+| `deck` | `get` · `icon` | `rev`, `cols`, `rows` · `keyId` | see "The deck" |
+| `press` | | `keyId` | see "The deck" |
+| `launch` | | `appId` | `launched` (Dacx Mobile 0.2.0; an app key by its id) |
 
 The QR code is `dacx://<ip>:<port>?code=<6 digits>`.
 

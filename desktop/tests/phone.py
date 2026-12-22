@@ -22,7 +22,7 @@ class PhoneTest(DacxTest):
         return FakePc()
 
     def prepare(self, user_data: str):
-        """Write settings (apps.json, a Spotify link) before the PC starts."""
+        """Write settings (deck.json, a Spotify link) before the PC starts."""
 
     def setUp(self):
         super().setUp()
@@ -30,7 +30,7 @@ class PhoneTest(DacxTest):
         self.user_data = self.enterContext(tempfile.TemporaryDirectory())
         self.prepare(self.user_data)
         self.pc = self.enterContext(self.make_pc())
-        self.server, self.actions, self.spotify = main.build(
+        self.server, self.actions, self.spotify, self.deck, self.keys = main.build(
             self.user_data, port=0, host="127.0.0.1")
         self.server.start_background()
         self.assertTrue(self.server.wait_ready(), "the PC's server never started")

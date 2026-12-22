@@ -20,6 +20,7 @@ class VolumeKnob extends StatefulWidget {
     required this.onChanged,
     required this.onMute,
     this.color = Deck.accent,
+    this.quietLabel = 'MUTED',
   });
 
   final int value; // 0..100
@@ -27,6 +28,9 @@ class VolumeKnob extends StatefulWidget {
   final ValueChanged<int> onChanged;
   final VoidCallback onMute;
   final Color color;
+
+  /// What the number becomes while [muted]: MUTED, or DIM on the brightness key.
+  final String quietLabel;
 
   @override
   State<VolumeKnob> createState() => _VolumeKnobState();
@@ -182,7 +186,7 @@ class _VolumeKnobState extends State<VolumeKnob> with SingleTickerProviderStateM
                         child: Transform.scale(
                           scale: 0.9 + 0.17 * t,
                           child: Text(
-                            widget.muted && _drag == null ? 'MUTED' : '${_shown.round()}',
+                            widget.muted && _drag == null ? widget.quietLabel : '${_shown.round()}',
                             style: widget.muted && _drag == null
                                 ? capsLabel(color: Deck.warn, size: (r * 0.09).clamp(10.0, 14.0))
                                 : TextStyle(

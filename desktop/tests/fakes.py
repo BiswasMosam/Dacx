@@ -1,6 +1,6 @@
 """
-A fake PC for the desktop tests: the speakers, the screen, the keyboard, the
-programs and the media session, each a recorder in place of the trap that
+A fake PC for the desktop tests: the speakers, the microphone, the screen, the
+keyboard, the programs, their windows and the media session, each a recorder in place of the trap that
 tests/__init__.py set. Use it as a context manager, or self.enterContext().
 """
 
@@ -9,6 +9,7 @@ import sys
 from types import SimpleNamespace
 from unittest import mock
 
+import dacx.keys as keys
 import dacx.media_ctrl as media_ctrl
 
 _PLAYING, _PAUSED = 4, 5   # GlobalSystemMediaTransportControlsSessionPlaybackStatus
@@ -81,14 +82,31 @@ class FakePc:
     session: the media session Windows reports, or None when nothing plays.
     keys: each key event sent, as (virtual key, flags).
     started: each program started.
+    windows: (window, program path) for each window on the taskbar.
+    minimised: the windows that are minimised.
+    stubborn: Windows refuses to bring a window forward until Dacx joins
+        the input of the app in front (what it does to a background app).
+    front: each window brought forward, in order. restored: each un-minimised.
+    mic: the microphone's endpoint, or None for a PC without one.
+    locked, screen_off: how many times each was asked for.
     """
 
-    def __init__(self, volume=40, muted=False, brightness=70, session=None):
+    def __init__(self, volume=40, muted=False, brightness=70, session=None,
+                 windows=(), minimised=(), stubborn=False, mic_muted=False, mic=True):
         self.endpoint = FakeEndpoint(volume / 100, muted)
         self.brightness = brightness
         self.session = session
         self.keys: list[tuple[int, int]] = []
         self.started: list[str] = []
+        self.windows = list(windows)
+        self.minimised = set(minimised)
+        self.stubborn = stubborn
+        self.joined = False
+        self.front: list[int] = []
+        self.restored: list[int] = []
+        self.mic = FakeEndpoint(1.0, mic_muted) if mic else None
+        self.locked = 0
+        self.screen_off = 0
         self._patches = []
 
     @property
@@ -116,6 +134,34 @@ class FakePc:
         self.started.append(args)
         return SimpleNamespace(pid=4242)
 
+    def _get_microphone(self):
+        return None if self.mic is None else SimpleNamespace(EndpointVolume=self.mic)
+
+    def _set_foreground(self, hwnd):
+        if self.stubborn and not self.joined:
+            return 0
+        self.front.append(hwnd)
+        return 1
+
+    def _show_window(self, hwnd, cmd):
+        if cmd == keys.SW_RESTORE:
+            self.minimised.discard(hwnd)
+            self.restored.append(hwnd)
+        return 1
+
+    def _attach_thread_input(self, mine, theirs, attach):
+        self.joined = bool(attach)
+        return 1
+
+    def _lock(self):
+        self.locked += 1
+        return 1
+
+    def _post_message(self, hwnd, msg, wparam, lparam):
+        if (hwnd, msg, wparam, lparam) == (0xFFFF, 0x0112, 0xF170, 2):
+            self.screen_off += 1
+        return 1
+
     def _session_manager(self):
         pc = self
 
@@ -135,14 +181,27 @@ class FakePc:
 
         self._patches = [
             mock.patch.object(AudioUtilities, "GetSpeakers", self._get_speakers),
+            mock.patch.object(AudioUtilities, "GetMicrophone", self._get_microphone),
+            mock.patch.object(keys, "top_windows", lambda: list(self.windows)),
             mock.patch.object(sbc, "get_brightness", self._get_brightness),
             mock.patch.object(sbc, "set_brightness", self._set_brightness),
             mock.patch("subprocess.Popen", self._popen),
             mock.patch.object(media_ctrl, "_SessionManager", self._session_manager()),
         ]
         if sys.platform == "win32":
-            self._patches.append(
-                mock.patch.object(ctypes.windll.user32, "keybd_event", self._keybd_event))
+            user32 = ctypes.windll.user32
+            self._patches += [
+                mock.patch.object(user32, "keybd_event", self._keybd_event),
+                mock.patch.object(user32, "IsIconic", lambda h: int(h in self.minimised)),
+                mock.patch.object(user32, "ShowWindow", self._show_window),
+                mock.patch.object(user32, "SetForegroundWindow", self._set_foreground),
+                mock.patch.object(user32, "BringWindowToTop", lambda h: 1),
+                mock.patch.object(user32, "GetForegroundWindow", lambda: 999),
+                mock.patch.object(user32, "GetWindowThreadProcessId", lambda h, p: 77),
+                mock.patch.object(user32, "AttachThreadInput", self._attach_thread_input),
+                mock.patch.object(user32, "LockWorkStation", self._lock),
+                mock.patch.object(user32, "PostMessageW", self._post_message),
+            ]
         for p in self._patches:
             p.start()
         return self

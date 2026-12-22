@@ -1,20 +1,26 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 
+import '../deck.dart';
 import '../link.dart';
 import '../pacing.dart';
 import '../spotify.dart';
 import '../theme.dart';
+import '../widgets/canvas.dart';
 import '../widgets/deck_key.dart';
 import '../widgets/side_rail.dart';
+import '../widgets/volume_knob.dart';
 import 'media_screen.dart';
 import 'spotify_screen.dart';
 
-/// The home screen: keys edge to edge, like a Stream Deck. The grid fills
-/// everything right of the rail and picks its rows and columns so keys stay
-/// close to square: 6 × 3 on a phone on its side, 3 × 7 or so upright.
-/// Unused slots stay dark, ready for the next keys.
+/// The home screen: keys edge to edge, like a Stream Deck, on a canvas grid.
+/// The keys are the PC's deck (deck.json, edited in the PC window); the phone
+/// draws them and sends back only a key's id. The grid fills everything right
+/// of the rail and picks its rows and columns so keys stay close to square:
+/// 6 × 3 on a phone on its side, 3 × 7 or so upright. A press shows as a
+/// selection box, the same one the PC window draws.
 class DeckScreen extends StatefulWidget {
   const DeckScreen({super.key});
 
@@ -36,39 +42,63 @@ class DeckScreen extends StatefulWidget {
 
 class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateMixin {
   late final DeckLink _link = LinkScope.read(context);
+  late final DeckStore _store = DeckStore(_link);
   late final _boot = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
     ..forward();
-  // Keys show live state: Media's light, Spotify's album art.
+  // Keys show live state: the deck itself, Media's light, Spotify's art.
   late final _poll = Poller(const Duration(seconds: 4), _fetch);
+  late final _bright = LatestSender<int>((v) => _link.send('brightness', {'action': 'set', 'value': v}));
 
+  ({int cols, int rows}) _grid = (cols: 6, rows: 3);
   bool _mediaPlaying = false;
   SpStatus? _sp;
+  int _brightness = 50;
+  bool _turning = false;
+  int? _beforeDim; // the level a quick tap on the brightness key goes back to
+  final _micMuted = <String, bool>{};
+  String? _selected;
+  Timer? _unselect;
+  String? _note;
+  Timer? _unnote;
 
   static const _gap = 10.0;
 
   @override
   void initState() {
     super.initState();
+    _store.load().then((_) {
+      if (mounted) setState(() {});
+    });
     _poll.start();
+    _link.onDeckChanged = _poll.now;
   }
 
   @override
   void dispose() {
+    if (_link.onDeckChanged == _poll.now) _link.onDeckChanged = null;
     _poll.stop();
+    _unselect?.cancel();
+    _unnote?.cancel();
     _boot.dispose();
     super.dispose();
   }
 
   Future<void> _fetch() async {
     if (!_link.online) return;
-    final m = await _link.send('media', {'action': 'state'});
-    final s = await _link.send('spotify', {'action': 'status'});
+    final changed = await _store.refresh(cols: _grid.cols, rows: _grid.rows);
+    if (changed && mounted) setState(() {});
+    final slots = _store.deck.slots;
+    final m = slots.any((k) => k?.page == 'media') ? await _link.send('media', {'action': 'state'}) : null;
+    final s = slots.any((k) => k?.page == 'spotify') ? await _link.send('spotify', {'action': 'status'}) : null;
+    final b = _store.deck.hasBrightness && !_turning ? await _link.send('brightness', {'action': 'get'}) : null;
     if (!mounted) return;
-    final raw = s['spotify'] as Map<String, dynamic>?;
+    final raw = s?['spotify'] as Map<String, dynamic>?;
     setState(() {
-      _mediaPlaying = (m['session'] as Map?)?['playing'] == true;
+      _mediaPlaying = (m?['session'] as Map?)?['playing'] == true;
       _sp = raw == null ? null : SpStatus.fromJson(raw);
+      if (b?['brightness'] is int && !_turning) _brightness = b!['brightness'] as int;
     });
+    if (await _store.fetchIcons() && mounted) setState(() {});
   }
 
   Future<void> _go(Widget page) async {
@@ -88,32 +118,90 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     if (mounted) _poll.start();
   }
 
-  List<Widget> _keys() => [
-        DeckKey(
-          face: const BoxDecoration(color: Deck.violet),
-          led: _mediaPlaying ? Deck.ok : null,
-          onTap: () => _go(const MediaScreen()),
-          child: const KeyFace(icon: _MediaGlyph(), label: 'MEDIA'),
-        ),
-        _SpotifyKey(status: _sp, onTap: () => _go(const SpotifyScreen())),
-      ];
+  void _select(String id) {
+    _unselect?.cancel();
+    setState(() => _selected = id);
+    _unselect = Timer(const Duration(milliseconds: 700), () {
+      if (mounted) setState(() => _selected = null);
+    });
+  }
+
+  void _say(String text) {
+    _unnote?.cancel();
+    setState(() => _note = text);
+    _unnote = Timer(const Duration(seconds: 4), () {
+      if (mounted) setState(() => _note = null);
+    });
+  }
+
+  Future<void> _press(KeySpec k) async {
+    _select(k.id);
+    if (k.kind == 'page') {
+      // The page opens here; the PC is told only so its window shows the press.
+      unawaited(_link.send('press', {'keyId': k.id}).then((_) {}, onError: (_) {}));
+      await _go(k.page == 'spotify' ? const SpotifyScreen() : const MediaScreen());
+      return;
+    }
+    try {
+      final r = await _link.send('press', {'keyId': k.id});
+      if (r['micMuted'] is bool && mounted) setState(() => _micMuted[k.id] = r['micMuted'] as bool);
+    } on DeckError catch (e) {
+      if (mounted) _say(e.message);
+    }
+  }
+
+  void _setBrightness(int v) {
+    setState(() {
+      _brightness = v;
+      _beforeDim = null;
+    });
+    _bright.push(v);
+  }
+
+  /// A quick tap dims the screen; the next brings it back.
+  void _toggleDim(KeySpec k) {
+    _select(k.id);
+    final back = _beforeDim;
+    final to = back ?? 10;
+    setState(() {
+      _beforeDim = back == null ? _brightness : null;
+      _brightness = to;
+    });
+    _bright.push(to);
+  }
 
   @override
   Widget build(BuildContext context) {
     final online = LinkScope.of(context).online;
     return Scaffold(
+      backgroundColor: Note.canvas,
       body: SafeArea(
         child: Row(children: [
           const SideRail(),
           Expanded(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(0, 12, 12, 12),
-              child: AnimatedOpacity(
-                // Keys dim while the PC is out of reach.
-                opacity: online ? 1 : 0.4,
-                duration: const Duration(milliseconds: 300),
-                child: LayoutBuilder(builder: (context, box) => _grid(box.biggest)),
-              ),
+            child: GridCanvas(
+              child: Stack(children: [
+                Positioned.fill(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(0, 12, 12, 12),
+                    child: AnimatedOpacity(
+                      // Keys dim while the PC is out of reach.
+                      opacity: online ? 1 : 0.4,
+                      duration: const Duration(milliseconds: 300),
+                      child: LayoutBuilder(builder: (context, box) => _gridOf(box.biggest)),
+                    ),
+                  ),
+                ),
+                if (_note != null)
+                  Positioned(
+                    left: 8,
+                    bottom: 22,
+                    child: GestureDetector(
+                      onTap: () => setState(() => _note = null),
+                      child: StickyNote(text: _note!),
+                    ),
+                  ),
+              ]),
             ),
           ),
         ]),
@@ -121,28 +209,114 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
     );
   }
 
-  Widget _grid(Size size) {
-    final (:cols, :rows) = deckGrid(size, gap: _gap);
-    final keys = _keys();
+  Widget _gridOf(Size size) {
+    final grid = _grid = deckGrid(size, gap: _gap);
+    final slots = _store.deck.slots;
     return Column(children: [
-      for (var r = 0; r < rows; r++) ...[
+      for (var r = 0; r < grid.rows; r++) ...[
         if (r > 0) const SizedBox(height: _gap),
         Expanded(
           child: Row(children: [
-            for (var c = 0; c < cols; c++) ...[
+            for (var c = 0; c < grid.cols; c++) ...[
               if (c > 0) const SizedBox(width: _gap),
-              Expanded(
-                child: _bootIn(
-                  r * cols + c,
-                  r * cols + c < keys.length ? keys[r * cols + c] : const DeckKey(),
-                ),
-              ),
+              Expanded(child: _bootIn(r * grid.cols + c, _slot(r * grid.cols + c < slots.length ? slots[r * grid.cols + c] : null))),
             ],
           ]),
         ),
       ],
     ]);
   }
+
+  Widget _slot(KeySpec? k) {
+    if (k == null) return const DeckKey();
+    return SelectionBox(on: _selected == k.id, child: _key(k));
+  }
+
+  Widget _key(KeySpec k) {
+    final fill = Note.fill(k.color);
+    final ink = Note.on(k.color);
+    final face = fill == null ? null : BoxDecoration(color: fill);
+    switch (k.kind) {
+      case 'page' when k.page == 'spotify':
+        return _SpotifyKey(status: _sp, onTap: () => _press(k));
+      case 'page':
+        return DeckKey(
+          face: face ?? const BoxDecoration(color: Deck.violet),
+          led: _mediaPlaying ? Deck.ok : null,
+          onTap: () => _press(k),
+          child: NoteFace(icon: const _MediaGlyph(), label: k.label, color: ink),
+        );
+      case 'brightness':
+        return DeckKey(
+          face: face,
+          child: NoteFace(
+            label: k.label,
+            color: ink,
+            icon: VolumeKnob(
+              value: _brightness,
+              muted: _beforeDim != null,
+              quietLabel: 'DIM',
+              color: Deck.warn,
+              onChanged: (v) {
+                _turning = true;
+                _select(k.id);
+                _setBrightness(v);
+                Future.delayed(const Duration(seconds: 1), () => _turning = false);
+              },
+              onMute: () => _toggleDim(k),
+            ),
+          ),
+        );
+      case 'shortcut':
+        return DeckKey(
+          face: face,
+          onTap: () => _press(k),
+          child: NoteFace(
+            label: k.label == k.combo ? 'SHORTCUT' : k.label,
+            color: ink,
+            icon: _Combo(k.combo ?? '', color: ink),
+          ),
+        );
+      case 'pc':
+        final muted = _micMuted[k.id] == true;
+        return DeckKey(
+          face: face,
+          led: muted ? Deck.warn : null,
+          onTap: () => _press(k),
+          child: NoteFace(label: k.label, color: ink, icon: _Glyph(_pcIcon(k.action, muted), color: ink)),
+        );
+      case 'app':
+        final png = k.icon == null ? null : _store.icons[k.icon];
+        return DeckKey(
+          face: face,
+          led: k.missing ? Deck.warn : null,
+          onTap: () => _press(k),
+          child: NoteFace(
+            label: k.label,
+            color: ink,
+            icon: Opacity(
+              opacity: k.missing ? 0.35 : 1,
+              child: png != null
+                  ? LayoutBuilder(builder: (context, box) {
+                      final s = box.biggest.shortestSide * 0.5;
+                      return Image.memory(png, width: s, height: s, filterQuality: FilterQuality.medium, gaplessPlayback: true);
+                    })
+                  : _Letter(k.label, color: ink),
+            ),
+          ),
+        );
+    }
+    // A kind this phone doesn't know yet (a newer PC): shown, does nothing.
+    return DeckKey(face: face, child: NoteFace(label: k.label, color: ink, icon: const SizedBox()));
+  }
+
+  static IconData _pcIcon(String? action, bool muted) => switch (action) {
+        'mute_mic' => muted ? Icons.mic_off_rounded : Icons.mic_none_rounded,
+        'screenshot' => Icons.screenshot_monitor_rounded,
+        'lock' => Icons.lock_outline_rounded,
+        'screen_off' => Icons.desktop_access_disabled_outlined,
+        _ => Icons.circle_outlined,
+      };
 
   /// Keys light up one after another when the deck first appears.
   Widget _bootIn(int i, Widget child) {
@@ -159,6 +333,90 @@ class _DeckScreenState extends State<DeckScreen> with SingleTickerProviderStateM
   }
 }
 
+/// Icon over a mono label: the face of a key on the canvas.
+class NoteFace extends StatelessWidget {
+  const NoteFace({super.key, required this.icon, required this.label, this.color = Deck.text});
+
+  final Widget icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(builder: (context, box) {
+      final s = box.biggest.shortestSide;
+      final labelSize = (s * 0.1).clamp(8.5, 11.5);
+      return Stack(children: [
+        Positioned.fill(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(6, 6, 6, labelSize * 2.4),
+            child: Center(child: icon),
+          ),
+        ),
+        Positioned(
+          left: 6,
+          right: 6,
+          bottom: (s * 0.09).clamp(7.0, 14.0),
+          child: Text(
+            label.toUpperCase(),
+            textAlign: TextAlign.center,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: mono(color: color.withValues(alpha: 0.85), size: labelSize, weight: FontWeight.w700),
+          ),
+        ),
+      ]);
+    });
+  }
+}
+
+class _Glyph extends StatelessWidget {
+  const _Glyph(this.icon, {required this.color});
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, box) => Icon(icon, color: color, size: box.biggest.shortestSide * 0.62),
+      );
+}
+
+/// An app with no icon to show yet: its first letter, big and condensed.
+class _Letter extends StatelessWidget {
+  const _Letter(this.label, {required this.color});
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, box) => Text(
+          label.isEmpty ? '?' : label.characters.first.toUpperCase(),
+          style: TextStyle(fontFamily: 'Anton', color: color, fontSize: box.biggest.shortestSide * 0.62, height: 1),
+        ),
+      );
+}
+
+/// A key combination in mono, one key per line when it is long.
+class _Combo extends StatelessWidget {
+  const _Combo(this.combo, {required this.color});
+  final String combo;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
+        final parts = combo.split('+');
+        final s = box.biggest.shortestSide;
+        return FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            parts.length > 2 ? parts.join('+\n') : combo,
+            textAlign: TextAlign.center,
+            style: mono(color: color, size: (s * 0.2).clamp(11.0, 18.0), weight: FontWeight.w700),
+          ),
+        );
+      });
+}
+
 /// ▶❚❚ drawn to sit on a key.
 class _MediaGlyph extends StatelessWidget {
   const _MediaGlyph();
@@ -166,7 +424,7 @@ class _MediaGlyph extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
         builder: (context, box) {
-          final s = box.biggest.shortestSide * 0.5;
+          final s = box.biggest.shortestSide * 0.62;
           return CustomPaint(size: Size(s, s * 0.6), painter: _MediaGlyphPainter());
         },
       );

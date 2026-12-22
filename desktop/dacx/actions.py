@@ -1,13 +1,12 @@
 """
 System actions: volume (pycaw / Windows Core Audio), brightness
-(screen-brightness-control), app launching, and media keys (ctypes).
+(screen-brightness-control) and media keys (ctypes). Where to find a
+program is here too; what each deck key does is in keys.py.
 """
 
 import ctypes
-import json
 import os
 import shutil
-import subprocess
 from typing import Optional
 
 
@@ -72,28 +71,8 @@ def find_program(path: str) -> Optional[str]:
 
 
 class Actions:
-    def __init__(self, user_data: str):
-        self._config = os.path.join(user_data, "apps.json")
-        self._apps   = self._load_apps()
+    def __init__(self, user_data: str = ""):
         self._vol_ep = None   # cached IAudioEndpointVolume
-
-    # ── App config ────────────────────────────────────────────────────────────
-
-    def _load_apps(self) -> list:
-        try:
-            with open(self._config) as f:
-                return json.load(f)
-        except Exception:
-            return default_apps()
-
-    def save_apps(self, apps: list) -> dict:
-        self._apps = apps
-        with open(self._config, "w") as f:
-            json.dump(apps, f, indent=2)
-        return {"ok": True}
-
-    def get_apps(self) -> list:
-        return self._apps
 
     # ── Volume (pycaw → Windows Core Audio) ──────────────────────────────────
 
@@ -165,32 +144,11 @@ class Actions:
 
     def handle_brightness(self, msg: dict) -> dict:
         a = msg.get("action")
+        if a == "get":  return {"brightness": self.get_brightness()}
         if a == "set":  return self.set_brightness(msg["value"])
         if a == "up":   return self.set_brightness(self.get_brightness() + msg.get("step", 10))
         if a == "down": return self.set_brightness(self.get_brightness() - msg.get("step", 10))
         raise ValueError(f"Unknown brightness action: {a}")
-
-    # ── App launcher ──────────────────────────────────────────────────────────
-
-    def launch(self, app_id: str) -> dict:
-        app = next((a for a in self._apps if a["id"] == app_id), None)
-        if not app:
-            raise ValueError(f'App "{app_id}" not configured')
-        program = find_program(app.get("path", ""))
-        if program is None:
-            # Through the shell, a file that isn't there still "starts": cmd
-            # prints its error to nobody, and the phone used to hear
-            # "launched" while nothing opened (found 18 Dec 2026).
-            name = app.get("label") or app_id
-            raise FileNotFoundError(
-                f"{name} isn't at {app.get('path') or 'its path'}. Fix it in Dacx on your PC."
-            )
-        subprocess.Popen(
-            program,
-            shell=True,
-            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
-        )
-        return {"launched": app_id}
 
     # ── Media keys (global, works for any player) ─────────────────────────────
 

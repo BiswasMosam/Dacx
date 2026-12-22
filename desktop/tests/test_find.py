@@ -43,7 +43,7 @@ class Finding(PhoneTest):
         pc_id = self.look(FIND)["pc"]
         self.server.stop()
 
-        server, _, _ = main.build(self.user_data, port=0, host="127.0.0.1")
+        server, *_ = main.build(self.user_data, port=0, host="127.0.0.1")
         server.start_background()
         self.assertTrue(server.wait_ready())
         self.addCleanup(server.stop)
@@ -63,7 +63,7 @@ class Finding(PhoneTest):
 
         ids = []
         for _ in range(2):          # two starts of the PC
-            server, _, _ = main.build(self.user_data, port=0, host="127.0.0.1")
+            server, *_ = main.build(self.user_data, port=0, host="127.0.0.1")
             server.start_background()
             self.assertTrue(server.wait_ready())
             self.server = server

@@ -10,7 +10,9 @@ import 'package:dacx/widgets/deck_key.dart';
 import 'package:dacx/widgets/side_rail.dart';
 import 'package:dacx/widgets/volume_knob.dart';
 import 'package:flutter/material.dart';
+import 'package:dacx/widgets/canvas.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Answers like the desktop app would, without a socket.
 class FakeLink extends DeckLink {
@@ -21,14 +23,41 @@ class FakeLink extends DeckLink {
   final bool authorized;
   final bool playing;
   final calls = <String>[];
+  final sent = <Map<String, dynamic>>[];
+
+  /// The PC's starting deck, plus a shortcut and an app that isn't there.
+  static final deck = {
+    'rev': 'r1',
+    'slots': [
+      {'id': 'media', 'kind': 'page', 'page': 'media', 'label': 'Media', 'color': 'violet'},
+      {'id': 'spotify', 'kind': 'page', 'page': 'spotify', 'label': 'Spotify', 'color': 'green'},
+      {'id': 'chrome', 'kind': 'app', 'label': 'Chrome', 'color': 'plain', 'icon': 'c1', 'missing': false},
+      {'id': 'gone', 'kind': 'app', 'label': 'Gone', 'color': 'yellow', 'icon': 'g1', 'missing': true},
+      {'id': 'mic', 'kind': 'pc', 'action': 'mute_mic', 'label': 'Mute mic', 'color': 'plain'},
+      null,
+      {'id': 'meet', 'kind': 'shortcut', 'label': 'Ctrl+Shift+M', 'combo': 'Ctrl+Shift+M', 'color': 'pink'},
+      {'id': 'bright', 'kind': 'brightness', 'label': 'Brightness', 'color': 'plain'},
+      {'id': 'lock', 'kind': 'pc', 'action': 'lock', 'label': 'Lock', 'color': 'plain'},
+    ],
+  };
+
+  bool micMuted = false;
 
   @override
   LinkState get state => LinkState.online;
 
   @override
   Future<Map<String, dynamic>> send(String type, [Map<String, dynamic> args = const {}]) async {
-    calls.add('$type.${args['action']}');
+    calls.add(type == 'press' ? 'press.${args['keyId']}' : '$type.${args['action']}');
+    sent.add({'type': type, ...args});
+    if (type == 'press' && args['keyId'] == 'gone') {
+      throw DeckError("Gone isn't at C:\\Gone.exe. Fix it in Dacx on your PC.");
+    }
+    if (type == 'press' && args['keyId'] == 'mic') return {'micMuted': micMuted = !micMuted};
     return switch ((type, args['action'])) {
+      ('deck', 'get') => args['rev'] == deck['rev'] ? {'rev': deck['rev']} : deck,
+      ('deck', 'icon') => {'png': null},
+      ('brightness', 'get') => {'brightness': 70},
       ('media', 'state') => {
           'volume': 56,
           'muted': false,
@@ -101,6 +130,8 @@ Future<void> _close(WidgetTester tester) async {
 }
 
 void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
   for (final MapEntry(key: name, value: size) in sizes.entries) {
     group(name, () {
       testWidgets('deck fills the screen with near-square keys', (tester) async {
@@ -122,6 +153,56 @@ void main() {
         expect(find.text('MEDIA'), findsOneWidget);
         expect(find.text('SPOTIFY'), findsOneWidget);
         expect(find.text('DEXTER'), findsOneWidget);
+        await _close(tester);
+      });
+
+      testWidgets('deck: keys come from the PC and a press sends only the id', (tester) async {
+        final link = FakeLink();
+        await _show(tester, size, link, const DeckScreen());
+        for (final label in ['CHROME', 'MUTE MIC', 'SHORTCUT', 'BRIGHTNESS', 'LOCK']) {
+          expect(find.text(label), findsOneWidget, reason: label);
+        }
+        expect(find.text('Ctrl+\nShift+\nM'), findsOneWidget);
+        await tester.tap(find.text('CHROME'));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(link.sent.last, {'type': 'press', 'keyId': 'chrome'});
+        // The press shows as a selection box, then it goes.
+        final box = find.ancestor(of: find.text('CHROME'), matching: find.byType(SelectionBox));
+        expect(tester.widget<SelectionBox>(box).on, isTrue);
+        await tester.pump(const Duration(seconds: 1));
+        expect(tester.widget<SelectionBox>(box).on, isFalse);
+        await _close(tester);
+      });
+
+      testWidgets('deck: a key that fails says why on a sticky note', (tester) async {
+        await _show(tester, size, FakeLink(), const DeckScreen());
+        await tester.tap(find.text('GONE'));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.textContaining("Gone isn't at"), findsOneWidget);
+        await tester.pump(const Duration(seconds: 5));
+        expect(find.byType(StickyNote), findsNothing);
+        await _close(tester);
+      });
+
+      testWidgets('deck: mute mic shows the mic is off', (tester) async {
+        await _show(tester, size, FakeLink(), const DeckScreen());
+        expect(find.byIcon(Icons.mic_off_rounded), findsNothing);
+        await tester.tap(find.text('MUTE MIC'));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(find.byIcon(Icons.mic_off_rounded), findsOneWidget);
+        await _close(tester);
+      });
+
+      testWidgets('deck: a tap on brightness dims, the next brings it back', (tester) async {
+        final link = FakeLink();
+        await _show(tester, size, link, const DeckScreen());
+        final knob = find.byType(VolumeKnob);
+        await tester.tapAt(tester.getCenter(knob));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tapAt(tester.getCenter(knob));
+        await tester.pump(const Duration(milliseconds: 100));
+        final sets = [for (final m in link.sent) if (m['type'] == 'brightness' && m['action'] == 'set') m['value']];
+        expect(sets, [10, 70]);
         await _close(tester);
       });
 

@@ -31,7 +31,7 @@ flutter build apk --release --split-per-abi
 
 Release builds are signed with the key named in `mobile/android/key.properties`. The key and that file are kept out of git; without them the build falls back to the debug key. Keep the same key for every release so new versions install over the old one.
 
-Run the tests with `flutter test` (GitHub runs them, plus `flutter analyze`, on every push): 74 tests, covering QR and address parsing, the knob's "only the newest value" sender, the deck's grid maths, every screen at six phone and tablet sizes in both orientations (keys must reach the screen edges and stay near square), and the connection layer against a real local WebSocket server (pairing, wrong code, reply matching, reconnect, restore, the key kept across a PC restart, a forgotten phone, a lock, a phone saved by 0.2.0, a PC from before keys, a PC found at a new address, an answer from another PC ignored).
+Run the tests with `flutter test` (GitHub runs them, plus `flutter analyze`, on every push): 103 tests, covering QR and address parsing, the knob's "only the newest value" sender, the deck's grid maths, the deck kept for the next start, every screen at six phone and tablet sizes in both orientations (keys must reach the screen edges and stay near square; a press sends only the key's id and shows a selection; a failed key says why; the brightness key dims and comes back), and the connection layer against a real local WebSocket server (pairing, wrong code, reply matching, reconnect, restore, the key kept across a PC restart, a forgotten phone, a lock, a phone saved by 0.2.0, a PC from before keys, a PC found at a new address, an answer from another PC ignored, an edit on the PC heard at once).
 
 ## The phone app
 
@@ -41,11 +41,12 @@ Flutter, Android.
 mobile/lib/
 ├── main.dart               # App shell, immersive mode, pair ↔ deck switch, reconnect pill
 ├── link.dart               # WebSocket link: pairing, request ids, reconnect, saved PC
+├── deck.dart               # The deck the PC sends, kept with its icons for the next start
 ├── pacing.dart             # Poller (pauses in background) + LatestSender (knob/slider)
-├── theme.dart              # Deck (violet) and Spotify (black & green) tokens
+├── theme.dart              # Deck (violet), canvas notes and Spotify (black & green) tokens
 ├── spotify.dart            # Spotify models + the drawn Spotify mark
 ├── screens/
-│   ├── deck_screen.dart    # Edge-to-edge key grid, near-square keys, live key art
+│   ├── deck_screen.dart    # The PC's deck, edge to edge on a canvas grid, pressed by id
 │   ├── media_screen.dart   # Media keys + knob
 │   ├── spotify_screen.dart # Player, queue, devices
 │   ├── pair_screen.dart    # Code entry
@@ -53,8 +54,11 @@ mobile/lib/
 └── widgets/
     ├── side_rail.dart      # Left rail: logo or back, page name, PC status
     ├── deck_key.dart       # A key: tile or art face, status light, press
-    └── volume_knob.dart    # Rotary knob with LED ring
+    ├── canvas.dart         # The canvas grid, the selection box, the sticky note
+    └── volume_knob.dart    # Rotary knob with LED ring (volume, and the brightness key)
 ```
+
+`assets/fonts/` holds JetBrains Mono and Anton, both under the SIL Open Font License (the licence files sit beside them).
 
 ## The desktop app
 
@@ -65,19 +69,23 @@ desktop/
 ├── main.py               # Entry point: builds the parts, wires them, opens the window
 ├── requirements.txt
 ├── dacx/
-│   ├── app_window.py     # CustomTkinter UI
+│   ├── app_window.py     # The window: the deck on a canvas, and a panel for a slot or this PC
+│   ├── keyface.py        # Draws a key for the window, the way the phone draws it
+│   ├── deck.py           # deck.json: the keys, in slots; what the phone is told about each
+│   ├── keys.py           # What each kind of key does: open or bring forward, PC keys, shortcuts
 │   ├── tray.py           # The tray icon and its menu: Open, Pair a phone, Start with Windows, Quit
 │   ├── autostart.py      # Start with Windows: this user's Run key, started with --tray
 │   ├── ws_server.py      # asyncio WebSocket server (LAN)
 │   ├── pairing.py        # The code, each phone's key hash, the lock after wrong codes
 │   ├── router.py         # One message from the phone, one call on the PC
-│   ├── actions.py        # Volume · Brightness · App launcher · Media keys
+│   ├── actions.py        # Volume · Brightness · Media keys · finding a program
 │   ├── media_ctrl.py     # Windows media session: play, pause, now playing
-│   └── spotify_ctrl.py   # Spotify OAuth + playback, queue, devices
+│   ├── spotify_ctrl.py   # Spotify OAuth + playback, queue, devices
+│   └── assets/fonts/     # JetBrains Mono and Anton (SIL Open Font License)
 └── tests/                # The real server and wiring, with a fake PC underneath
 ```
 
-Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing and keys, the lock after wrong codes, a web page refused, finding the PC on the network, Start with Windows and the tray menu, replies matched to taps, the knob, Pause that never toggles, app keys, Spotify's errors. The speakers, keys, programs, media session, Spotify, the registry and the tray are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
+Run the PC tests from `desktop/` with `python -m unittest discover -s tests -t . -v` (GitHub runs them on Windows on every push). They start the real server on `127.0.0.1` and talk to it the way the phone does: pairing and keys, the lock after wrong codes, a web page refused, finding the PC on the network, Start with Windows and the tray menu, replies matched to taps, the knob, Pause that never toggles, the deck and every kind of key (an open app brought forward, a minimised one restored, Windows refusing a background app got round, a shortcut held and let go in order), an edit pushed to the phone, Spotify's errors. The speakers, microphone, keys, programs, their windows, the lock, the screen, media session, Spotify, the registry and the tray are swapped for fakes, and a test that reaches the real one fails, so they are safe to run while you use the PC.
 
 ## Tech stack
 

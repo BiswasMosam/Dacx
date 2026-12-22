@@ -20,6 +20,41 @@ class Deck {
   static const danger = Color(0xFFF43F5E);
 }
 
+/// The canvas look for the deck page (docs/standards: "The canvas look"):
+/// a faint grid on near-black, sticky-note keys, a violet selection box.
+class Note {
+  static const canvas = Color(0xFF0A0A0B);
+  static const grid = Color(0x0DFFFFFF);
+  static const select = Deck.accent;
+  static const ink = Color(0xFF111114); // text on a light note
+
+  /// Flat sticky-note fills, by the name the PC keeps for each key.
+  static const fills = <String, Color>{
+    'violet': Color(0xFF8B5CF6),
+    'yellow': Color(0xFFF2B630),
+    'green': Color(0xFF6CCB86),
+    'pink': Color(0xFFF07AB4),
+    'blue': Color(0xFF6AA8F5),
+    'orange': Color(0xFFF59446),
+  };
+
+  /// The key's fill, or null for a plain dark key.
+  static Color? fill(String name) => fills[name];
+
+  /// Text and icons on [name]: dark on light notes, light on violet and plain.
+  static Color on(String name) => name == 'violet' || fills[name] == null ? Deck.text : ink;
+}
+
+/// Mono, for status, labels and key combinations.
+TextStyle mono({Color color = Deck.muted, double size = 11, FontWeight weight = FontWeight.w400}) => TextStyle(
+      fontFamily: 'JetBrainsMono',
+      color: color,
+      fontSize: size,
+      fontWeight: weight,
+      letterSpacing: size * 0.04,
+      height: 1.15,
+    );
+
 /// Black and green, for everything Spotify.
 class Sp {
   static const bg = Color(0xFF000000);

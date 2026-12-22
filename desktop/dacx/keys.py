@@ -1,0 +1,349 @@
+"""
+What a key does on the PC when the phone presses it, by kind:
+
+    app         opens the program, or brings its window forward if it is open
+    pc          mute mic, screenshot, lock, screen off
+    shortcut    holds the recorded keys down and lets them go, in order
+    brightness  (the phone turns it with the brightness command)
+    page        nothing here: Media and Spotify are pages on the phone
+
+Every call that reaches Windows is trapped in the tests (tests/__init__.py)
+and faked where a test needs it (tests/fakes.py).
+"""
+
+import base64
+import ctypes
+import io
+import os
+import subprocess
+import sys
+from ctypes import wintypes as wt
+from typing import Optional
+
+from .actions import _com_init, find_program
+from .deck import Deck
+
+KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP = 0x0001, 0x0002
+# Keys Windows wants flagged as extended, or they arrive as their numpad twin.
+_EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E,
+             0x5B, 0x5C, 0x6F, 0x90, 0xA3, 0xA5}
+VK_LWIN, VK_SNAPSHOT = 0x5B, 0x2C
+SW_RESTORE = 9
+HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER = 0xFFFF, 0x0112, 0xF170
+
+# Read-only Windows calls get their own DLL handles, so their argtypes don't
+# change the shared ctypes.windll functions the window also calls.
+if sys.platform == "win32":
+    _u32 = ctypes.WinDLL("user32", use_last_error=True)
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _g32 = ctypes.WinDLL("gdi32", use_last_error=True)
+    _s32 = ctypes.WinDLL("shell32", use_last_error=True)
+    _dwm = ctypes.WinDLL("dwmapi")
+    _ENUM = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    _u32.EnumWindows.argtypes = [_ENUM, wt.LPARAM]
+    _u32.IsWindowVisible.argtypes = [wt.HWND]
+    _u32.GetWindow.argtypes = [wt.HWND, wt.UINT]
+    _u32.GetWindow.restype = wt.HWND
+    _u32.GetWindowTextLengthW.argtypes = [wt.HWND]
+    _u32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+    _u32.GetClassNameW.argtypes = [wt.HWND, wt.LPWSTR, ctypes.c_int]
+    _u32.GetWindowThreadProcessId.argtypes = [wt.HWND, ctypes.POINTER(wt.DWORD)]
+    _k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    _k32.OpenProcess.restype = wt.HANDLE
+    _k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+    _k32.CloseHandle.argtypes = [wt.HANDLE]
+    _dwm.DwmGetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ctypes.c_void_p, wt.DWORD]
+    _s32.SHDefExtractIconW.argtypes = [wt.LPCWSTR, ctypes.c_int, wt.UINT,
+                                       ctypes.POINTER(wt.HICON), ctypes.POINTER(wt.HICON), wt.UINT]
+    _s32.SHDefExtractIconW.restype = ctypes.c_long
+    _u32.DestroyIcon.argtypes = [wt.HICON]
+    _u32.GetIconInfo.argtypes = [wt.HICON, ctypes.c_void_p]
+    _u32.GetDC.argtypes = [wt.HWND]
+    _u32.GetDC.restype = wt.HDC
+    _u32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+    _g32.GetObjectW.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p]
+    _g32.GetDIBits.argtypes = [wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT, ctypes.c_void_p,
+                               ctypes.c_void_p, wt.UINT]
+    _g32.DeleteObject.argtypes = [wt.HANDLE]
+
+# The desktop and the taskbar belong to explorer.exe, but they are not the
+# File Explorer window an Explorer key should bring forward.
+_SHELL_CLASSES = {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+
+
+def _process_path(pid: int) -> Optional[str]:
+    h = _k32.OpenProcess(0x1000, False, pid)   # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return None
+    try:
+        buf = ctypes.create_unicode_buffer(1024)
+        size = wt.DWORD(len(buf))
+        if _k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+            return buf.value
+        return None
+    finally:
+        _k32.CloseHandle(h)
+
+
+def top_windows() -> list:
+    """(window, program path) for each window the taskbar shows."""
+    found = []
+
+    def visit(hwnd, _):
+        if not _u32.IsWindowVisible(hwnd) or _u32.GetWindow(hwnd, 4):   # GW_OWNER
+            return True
+        if not _u32.GetWindowTextLengthW(hwnd):
+            return True
+        if _u32.GetWindowLongW(hwnd, -20) & 0x80:                        # WS_EX_TOOLWINDOW
+            return True
+        cls = ctypes.create_unicode_buffer(64)
+        _u32.GetClassNameW(hwnd, cls, 64)
+        if cls.value in _SHELL_CLASSES:
+            return True
+        cloaked = wt.DWORD()
+        # Cloaked: on another virtual desktop, or a Store app's hidden frame.
+        if _dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4) == 0 and cloaked.value:
+            return True
+        pid = wt.DWORD()
+        _u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        path = _process_path(pid.value)
+        if path:
+            found.append((hwnd, path))
+        return True
+
+    _u32.EnumWindows(_ENUM(visit), 0)
+    return found
+
+
+def _same_program(running: str, wanted: str) -> bool:
+    # A Store app runs from WindowsApps under a long folder name, not from the
+    # alias in %LOCALAPPDATA% its key points at, so the file name decides.
+    return (os.path.normcase(running) == os.path.normcase(wanted)
+            or os.path.basename(running).lower() == os.path.basename(wanted).lower())
+
+
+def bring_forward(hwnd: int) -> bool:
+    user32 = ctypes.windll.user32
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, SW_RESTORE)
+    if user32.SetForegroundWindow(hwnd):
+        return True
+    # Windows lets only the app you last used take the front. Joining that
+    # app's input for a moment counts as being it.
+    front = user32.GetForegroundWindow()
+    theirs = user32.GetWindowThreadProcessId(front, None)
+    mine = ctypes.windll.kernel32.GetCurrentThreadId()
+    joined = theirs and theirs != mine and user32.AttachThreadInput(mine, theirs, True)
+    try:
+        user32.BringWindowToTop(hwnd)
+        return bool(user32.SetForegroundWindow(hwnd))
+    finally:
+        if joined:
+            user32.AttachThreadInput(mine, theirs, False)
+
+
+def press_keys(vks: list):
+    """Holds each key down in order, then lets them go in reverse."""
+    user32 = ctypes.windll.user32
+    for vk in vks:
+        user32.keybd_event(vk, 0, KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED else 0, 0)
+    for vk in reversed(vks):
+        user32.keybd_event(vk, 0, (KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED else 0) | KEYEVENTF_KEYUP, 0)
+
+
+def _mic_endpoint():
+    _com_init()
+    from pycaw.pycaw import AudioUtilities
+    mic = AudioUtilities.GetMicrophone()
+    if mic is None:
+        raise RuntimeError("This PC has no microphone")
+    ep = getattr(mic, "EndpointVolume", None)
+    return ep if ep is not None else AudioUtilities.CreateDevice(mic).EndpointVolume
+
+
+def app_icon(path: str, size: int = 96) -> Optional[bytes]:
+    """The program's own icon as a PNG, or None (a Store app's alias has none
+    to read; the key then shows its letter)."""
+    program = find_program(path)
+    if not program or sys.platform != "win32":
+        return None
+    icon = wt.HICON()
+    if _s32.SHDefExtractIconW(program, 0, 0, ctypes.byref(icon), None, size) != 0 or not icon:
+        return None
+    try:
+        return _icon_png(icon)
+    except OSError:
+        return None
+    finally:
+        _u32.DestroyIcon(icon)
+
+
+class _ICONINFO(ctypes.Structure):
+    _fields_ = [("fIcon", wt.BOOL), ("xHotspot", wt.DWORD), ("yHotspot", wt.DWORD),
+                ("hbmMask", wt.HBITMAP), ("hbmColor", wt.HBITMAP)]
+
+
+class _BITMAP(ctypes.Structure):
+    _fields_ = [("bmType", wt.LONG), ("bmWidth", wt.LONG), ("bmHeight", wt.LONG),
+                ("bmWidthBytes", wt.LONG), ("bmPlanes", wt.WORD), ("bmBitsPixel", wt.WORD),
+                ("bmBits", ctypes.c_void_p)]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+                ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+                ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", wt.LONG),
+                ("biYPelsPerMeter", wt.LONG), ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+
+def _bitmap_rgba(hbm, w: int, h: int) -> bytes:
+    head = _BITMAPINFOHEADER(biSize=ctypes.sizeof(_BITMAPINFOHEADER), biWidth=w, biHeight=-h,
+                             biPlanes=1, biBitCount=32, biCompression=0)
+    buf = ctypes.create_string_buffer(w * h * 4)
+    dc = _u32.GetDC(None)
+    try:
+        if not _g32.GetDIBits(dc, hbm, 0, h, buf, ctypes.byref(head), 0):
+            raise OSError("GetDIBits failed")
+    finally:
+        _u32.ReleaseDC(None, dc)
+    return buf.raw
+
+
+def _icon_png(icon) -> bytes:
+    from PIL import Image
+
+    info = _ICONINFO()
+    if not _u32.GetIconInfo(icon, ctypes.byref(info)):
+        raise OSError("GetIconInfo failed")
+    try:
+        bm = _BITMAP()
+        _g32.GetObjectW(info.hbmColor, ctypes.sizeof(bm), ctypes.byref(bm))
+        w, h = bm.bmWidth, bm.bmHeight
+        img = Image.frombuffer("RGBA", (w, h), _bitmap_rgba(info.hbmColor, w, h), "raw", "BGRA", 0, 1)
+        if img.getextrema()[3][1] == 0:
+            # An old icon with no alpha: its mask says what is see-through.
+            mask = Image.frombuffer("RGBA", (w, h), _bitmap_rgba(info.hbmMask, w, h), "raw", "BGRA", 0, 1)
+            img.putalpha(mask.convert("L").point(lambda v: 0 if v else 255))
+        out = io.BytesIO()
+        img.save(out, "PNG")
+        return out.getvalue()
+    finally:
+        if info.hbmColor:
+            _g32.DeleteObject(info.hbmColor)
+        if info.hbmMask:
+            _g32.DeleteObject(info.hbmMask)
+
+
+class Keys:
+    """The phone's deck and press commands, answered from the PC's deck."""
+
+    def __init__(self, deck: Deck, actions):
+        self._deck = deck
+        self._actions = actions
+        self._icons: dict[str, Optional[bytes]] = {}
+
+    # ── The deck, for the phone ───────────────────────────────────────────────
+
+    def handle_deck(self, msg: dict) -> dict:
+        a = msg.get("action")
+        if a == "get":
+            cols, rows = msg.get("cols"), msg.get("rows")
+            if all(isinstance(v, int) and 1 <= v <= 12 for v in (cols, rows)):
+                self._deck.phone_grid = (cols, rows)
+            deck = self._deck.public()
+            # Asked every few seconds: an unchanged deck is answered with its rev alone.
+            return {"rev": deck["rev"]} if msg.get("rev") == deck["rev"] else deck
+        if a == "icon":
+            k = self._deck.key(msg.get("keyId"))
+            if not k or k["kind"] != "app":
+                raise ValueError("That key isn't on the deck any more")
+            png = self.icon(k)
+            return {"png": base64.b64encode(png).decode() if png else None}
+        raise ValueError(f"Unknown deck action: {a}")
+
+    def icon(self, k: dict) -> Optional[bytes]:
+        """An app key's icon as a PNG, for the phone and the PC window."""
+        png = self._icons.get(k["path"]) or app_icon(k["path"]) or self._running_icon(k)
+        if png:
+            self._icons[k["path"]] = png
+        return png
+
+    @staticmethod
+    def _running_icon(k: dict) -> Optional[bytes]:
+        """A Store app's alias has no icon, but its running program has
+        (Spotify, 23 Dec 2026). Not cached until found, so it shows up once
+        the app has been opened."""
+        program = find_program(k["path"]) or k["path"]
+        for _, running in top_windows():
+            if _same_program(running, program):
+                return app_icon(running)
+        return None
+
+    # ── Pressing ──────────────────────────────────────────────────────────────
+
+    def press(self, key_id) -> dict:
+        k = self._deck.key(key_id)
+        if not k:
+            raise ValueError("That key isn't on the deck any more. Pull down to refresh.")
+        kind = k["kind"]
+        if kind == "page":
+            return {"page": k["page"]}     # opened on the phone; noted here
+        if kind == "brightness":
+            return {"brightness": self._actions.get_brightness()}
+        if kind == "app":
+            return self.open_app(k)
+        if kind == "pc":
+            return self.pc_action(k["action"])
+        if kind == "shortcut":
+            press_keys(k["keys"])
+            return {"sent": k["id"]}
+        raise ValueError(f"Unknown kind of key: {kind}")
+
+    def launch(self, app_id: str) -> dict:
+        """The 0.2.0 launch command, for an app key named by its id."""
+        k = self._deck.key(app_id)
+        if not k or k["kind"] != "app":
+            raise ValueError(f'App "{app_id}" not configured')
+        self.open_app(k)
+        return {"launched": app_id}
+
+    def open_app(self, k: dict) -> dict:
+        program = find_program(k["path"])
+        if program is None:
+            # Through the shell, a file that isn't there still "starts": cmd
+            # prints its error to nobody, and the phone used to hear
+            # "launched" while nothing opened (found 18 Dec 2026).
+            raise FileNotFoundError(
+                f"{k['label']} isn't at {k['path']}. Fix it in Dacx on your PC.")
+        for hwnd, running in top_windows():
+            if _same_program(running, program):
+                bring_forward(hwnd)
+                return {"focused": k["id"]}
+        subprocess.Popen(
+            program,
+            shell=True,
+            creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+        return {"opened": k["id"]}
+
+    def pc_action(self, action: str) -> dict:
+        user32 = ctypes.windll.user32
+        if action == "mute_mic":
+            ep = _mic_endpoint()
+            now = not ep.GetMute()
+            ep.SetMute(now, None)
+            return {"micMuted": now}
+        if action == "screenshot":
+            # Win+Print Screen: Windows saves it to Pictures\Screenshots.
+            press_keys([VK_LWIN, VK_SNAPSHOT])
+            return {"done": action}
+        if action == "lock":
+            if not user32.LockWorkStation():
+                raise OSError("Windows wouldn't lock")
+            return {"done": action}
+        if action == "screen_off":
+            # Posted, not sent: a hung window can't hold the phone's answer.
+            user32.PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, 2)
+            return {"done": action}
+        raise ValueError(f"Unknown PC action: {action}")
+

@@ -17,6 +17,8 @@ from dacx.ws_server import WsServer
 from dacx.actions import Actions
 from dacx.spotify_ctrl import SpotifyCtrl
 from dacx.media_ctrl import MediaCtrl
+from dacx.deck import Deck
+from dacx.keys import Keys
 from dacx.pairing import Pairing
 from dacx.router import Router
 
@@ -26,12 +28,16 @@ USER_DATA = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "Da
 
 def build(user_data: str, port: int = 9876, host: str = "0.0.0.0"):
     """Everything but the window: the server, and what each message does."""
-    actions = Actions(user_data)
+    actions = Actions()
     spotify = SpotifyCtrl(user_data)
     media   = MediaCtrl(actions)
+    deck    = Deck(user_data)
     server  = WsServer(port, host, Pairing(os.path.join(user_data, "phones.json")))
-    server.on_command = Router(actions, media, spotify)
-    return server, actions, spotify
+    keys    = Keys(deck, actions)
+    server.on_command = Router(actions, media, spotify, keys)
+    # An edit in the PC window shows on the phones at once, not at their next poll.
+    deck.on_changed = lambda: server.broadcast({"type": "deck_changed"})
+    return server, actions, spotify, deck, keys
 
 
 def main():
@@ -50,22 +56,27 @@ def main():
     except Exception:
         pass
 
-    server, actions, spotify = build(USER_DATA)
+    server, actions, spotify, deck, keys = build(USER_DATA)
     server.start_background()
 
-    root = AppWindow(server, actions, spotify, start_hidden="--tray" in sys.argv[1:])
+    root = AppWindow(server, actions, spotify, deck, keys, start_hidden="--tray" in sys.argv[1:])
 
-    def _client_connected(info):
-        root.after(0, lambda: root.on_client_connected(info))
+    def on_window(fn):
+        """Runs fn on the window's thread. The server's threads call this, and
+        a phone can drop while Dacx quits, after the window has gone (found
+        23 Dec 2026): then there is nothing left to show it on."""
+        try:
+            root.after(0, fn)
+        except RuntimeError:
+            pass
 
-    def _client_disconnected(cid):
-        root.after(0, lambda: root.on_client_disconnected(cid))
-
-    server.on_connect    = _client_connected
-    server.on_disconnect = _client_disconnected
+    server.on_connect    = lambda info: on_window(lambda: root.on_client_connected(info))
+    server.on_disconnect = lambda cid: on_window(lambda: root.on_client_disconnected(cid))
+    server.on_activity   = lambda phone, msg, reply: on_window(
+        lambda: root.phone_pressed(phone, msg, reply))
     # A phone used the code (it is good for one phone) or wrong codes locked
     # pairing: either way the window shows the new code and QR.
-    server.pairing.on_code_changed = lambda: root.after(0, root.show_pairing_code)
+    server.pairing.on_code_changed = lambda: on_window(root.show_pairing_code)
 
     # The tray's menu runs on the tray's thread; the window does the work.
     icon = tray.start(open_window=lambda: root.after(0, root.show_window),

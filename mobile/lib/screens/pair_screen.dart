@@ -7,7 +7,7 @@ import '../widgets/deck_key.dart';
 import 'scan_screen.dart';
 
 /// First run: point the phone at the QR in Dacx on the PC, or type the
-/// address and 6-digit code from its Connection card.
+/// address and 6-digit code from the panel beside its deck.
 class PairScreen extends StatefulWidget {
   const PairScreen({super.key});
 
@@ -198,7 +198,7 @@ class _PairScreenState extends State<PairScreen> {
       ),
       const SizedBox(height: 22),
       const Text(
-        'Open Dacx on your PC. The address, code and QR are on its Connection card. '
+        'Open Dacx on your PC. The address, code and QR are beside its deck. '
         'Both devices need to be on the same WiFi.',
         textAlign: TextAlign.center,
         style: TextStyle(color: Deck.muted, fontSize: 12.5, height: 1.5),

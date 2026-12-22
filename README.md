@@ -25,7 +25,9 @@
 
 The whole screen is keys. Only the logo, the page name and your PC's status sit apart, in one slim rail on the left. Turn the phone and the grid rearranges itself.
 
-Keys show what is happening on the PC: Media lights up while something plays, and Spotify wears the current album art. Two keys are live today, **Media** and **Spotify**.
+Keys show what is happening on the PC: Media lights up while something plays, and Spotify wears the current album art.
+
+You fill the deck on the PC. Click a slot in the Dacx window and choose what it does: open an app (or bring it to the front if it is open already, with its own icon on the key), mute the mic, take a screenshot, lock the PC, turn the screen off, press any key combination you record, or turn the brightness. Drag a key to move it. The phone changes the moment you do.
 
 ## The knob
 

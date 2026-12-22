@@ -194,6 +194,16 @@ void main() {
     link.dispose();
   });
 
+  test('an edit on the PC is heard at once, not at the next poll', () async {
+    final link = newLink();
+    await link.pair(addr());
+    var heard = 0;
+    link.onDeckChanged = () => heard++;
+    pc.sockets.last.add(jsonEncode({'type': 'deck_changed'}));
+    await until(() => heard == 1);
+    link.dispose();
+  });
+
   test('reconnects on its own after the socket drops', () async {
     final link = newLink();
     await link.pair(addr());

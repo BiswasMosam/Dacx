@@ -134,6 +134,9 @@ class DeckLink extends ChangeNotifier {
   StreamSubscription? _sub;
   Completer<Map<String, dynamic>>? _auth;
   final _pending = <int, Completer<Map<String, dynamic>>>{};
+
+  /// The deck was edited in the PC window: ask for it now, not at the next poll.
+  VoidCallback? onDeckChanged;
   int _nextId = 1;
   int _session = 0;
   int _attempt = 0;
@@ -421,6 +424,8 @@ class DeckLink extends ChangeNotifier {
       case 'error':
         _pending.remove(msg['id'])?.completeError(
             DeckError(msg['message'] as String? ?? 'Something went wrong on your PC'));
+      case 'deck_changed':
+        onDeckChanged?.call();
     }
   }
 

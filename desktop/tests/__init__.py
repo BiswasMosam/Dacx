@@ -3,8 +3,8 @@ The desktop tests never touch the real PC.
 
 Before any test runs, everything that reaches outside this process is replaced
 by a trap: starting a program, pressing a key, the speakers, the screen
-brightness, the Windows media session, Spotify, the browser, the registry and
-the tray. A trap records
+brightness, the microphone, the Windows media session, Spotify, the browser,
+the registry, the tray, and the PC's windows, its lock and its screen. A trap records
 what was tried and raises. A test that needs one of them swaps in a fake for
 its own duration (fakes.FakePc); anything it forgets lands in a trap.
 
@@ -26,6 +26,7 @@ from unittest import mock
 import spotipy
 import spotipy.oauth2
 
+import dacx.keys as keys
 import dacx.media_ctrl as media_ctrl
 
 TRAPPED: list[str] = []
@@ -55,6 +56,9 @@ def _install():
         mock.patch("webbrowser.open", _trap("opened the browser")),
         mock.patch("webbrowser.open_new_tab", _trap("opened the browser")),
         mock.patch.object(media_ctrl, "_SessionManager", _TrappedSessionManager),
+        # Reading the windows changes nothing, but a test that read the real
+        # ones would pass or fail with whatever is open on this PC.
+        mock.patch.object(keys, "top_windows", _trap("looked at the PC's windows")),
         mock.patch.object(spotipy.Spotify, "_internal_call", _trap("called Spotify")),
         mock.patch.object(spotipy.oauth2.SpotifyOAuth, "get_access_token", _trap("asked Spotify for a token")),
         mock.patch.object(spotipy.oauth2.SpotifyOAuth, "refresh_access_token", _trap("asked Spotify for a token")),
@@ -65,6 +69,12 @@ def _install():
         traps += [
             mock.patch.object(user32, "keybd_event", _trap("pressed a key"), create=True),
             mock.patch.object(user32, "SendInput", _trap("pressed a key"), create=True),
+            mock.patch.object(user32, "SetForegroundWindow", _trap("brought a window forward")),
+            mock.patch.object(user32, "BringWindowToTop", _trap("brought a window forward")),
+            mock.patch.object(user32, "ShowWindow", _trap("brought a window forward")),
+            mock.patch.object(user32, "AttachThreadInput", _trap("brought a window forward")),
+            mock.patch.object(user32, "LockWorkStation", _trap("locked the PC")),
+            mock.patch.object(user32, "PostMessageW", _trap("turned the screen off")),
             # Start with Windows writes here; a test that forgot its fake
             # registry would make Dacx start at the next sign-in.
             mock.patch.object(winreg, "SetValueEx", _trap("changed the registry")),
@@ -80,9 +90,12 @@ def _install():
         pass
     try:
         from pycaw.pycaw import AudioUtilities
-        traps.append(mock.patch.object(AudioUtilities, "GetSpeakers", _trap("used the speakers")))
+        traps += [
+            mock.patch.object(AudioUtilities, "GetSpeakers", _trap("used the speakers")),
+            mock.patch.object(AudioUtilities, "GetMicrophone", _trap("used the microphone")),
+        ]
     except ImportError:
-        pass   # without pycaw the real volume can't be reached either
+        pass   # without pycaw the real volume and mic can't be reached either
     try:
         import screen_brightness_control as sbc
         traps += [

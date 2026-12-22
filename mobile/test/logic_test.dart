@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:dacx/deck.dart';
 import 'package:dacx/link.dart';
 import 'package:dacx/pacing.dart';
 import 'package:dacx/screens/deck_screen.dart';
@@ -7,6 +8,27 @@ import 'package:dacx/screens/media_screen.dart';
 import 'package:dacx/theme.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+/// A PC that hands out one deck and its icons.
+class _DeckPc extends DeckLink {
+  Map<String, dynamic> deck = {
+    'rev': 'a',
+    'slots': [
+      {'id': 'chrome', 'kind': 'app', 'label': 'Chrome', 'icon': 'c1'},
+      null,
+      {'id': 'lock', 'kind': 'pc', 'action': 'lock', 'label': 'Lock'},
+    ],
+  };
+  final asked = <String>[];
+
+  @override
+  Future<Map<String, dynamic>> send(String type, [Map<String, dynamic> args = const {}]) async {
+    asked.add('$type.${args['action']}');
+    if (args['action'] == 'icon') return {'png': 'iVBORw0KGgo='};
+    return args['rev'] == deck['rev'] ? {'rev': deck['rev']} : deck;
+  }
+}
 
 void main() {
   group('PcAddress.fromQr', () {
@@ -115,5 +137,54 @@ void main() {
     s.push(2);
     await Future<void>.delayed(const Duration(milliseconds: 10));
     expect(sent, [1, 2]);
+  });
+
+  group('DeckStore', () {
+    setUp(() => SharedPreferences.setMockInitialValues({}));
+
+    test('keeps the deck and its icons for the next start', () async {
+      final pc = _DeckPc();
+      final store = DeckStore(pc);
+      expect(await store.refresh(cols: 6, rows: 3), isTrue);
+      expect(await store.fetchIcons(), isTrue);
+
+      final next = DeckStore(pc);
+      await next.load(); // the app opening, before the PC answers
+      expect([for (final k in next.deck.slots) k?.label], ['Chrome', null, 'Lock']);
+      expect(next.icons.keys, ['c1']);
+    });
+
+    test('an unchanged deck is not drawn again, and an icon is asked for once', () async {
+      final pc = _DeckPc();
+      final store = DeckStore(pc);
+      await store.refresh(cols: 6, rows: 3);
+      expect(await store.refresh(cols: 6, rows: 3), isFalse);
+      await store.fetchIcons();
+      await store.fetchIcons();
+      expect(pc.asked.where((a) => a == 'deck.icon'), hasLength(1));
+    });
+
+    test('icons of keys taken off the deck are let go', () async {
+      final pc = _DeckPc();
+      final store = DeckStore(pc);
+      await store.refresh(cols: 6, rows: 3);
+      await store.fetchIcons();
+      pc.deck = {
+        'rev': 'b',
+        'slots': [
+          {'id': 'lock', 'kind': 'pc', 'action': 'lock', 'label': 'Lock'},
+        ],
+      };
+      await store.refresh(cols: 6, rows: 3);
+      expect(store.icons, isEmpty);
+      final p = await SharedPreferences.getInstance();
+      expect(p.getKeys().where((k) => k.startsWith('icon.')), isEmpty);
+    });
+
+    test('a key of a kind this phone does not know is still read', () {
+      final k = KeySpec.fromJson({'id': 'x', 'kind': 'macro', 'label': 'Later'});
+      expect(k?.kind, 'macro');
+      expect(KeySpec.fromJson({'kind': 'app'}), isNull);
+    });
   });
 }

@@ -1,44 +1,61 @@
 """
-Main application window built entirely in CustomTkinter.
+The PC window: the deck, on a canvas (Dacx-plan B3, 23 Dec 2026).
+
+It shows the same grid as the phone that last asked for the deck. Click a
+slot and choose what it does in the panel on the right; drag a key onto
+another slot to swap them; Delete takes a key off. Every change is saved at
+once and pushed to the phones. Each connected phone is a named cursor that
+moves to the key it presses, and a press shows as a selection box, the same
+one the phone draws.
+
+The look is "the canvas look" in the Garage design standard: a faint grid on
+near-black, sticky-note keys, a violet selection box with square handles,
+mono for status, Anton for the pairing code.
 """
 
 import ctypes
-import io
 import os
+import socket
+import sys
 import threading
-import webbrowser
-from typing import TYPE_CHECKING
+import time
+import tkinter as tk
+from tkinter import filedialog
+from typing import TYPE_CHECKING, Optional
 
 import customtkinter as ctk
-from PIL import Image
 import qrcode
+from PIL import Image, ImageTk
+
+from . import keyface as kf
+from .deck import PAGES, PC_ACTIONS, MODIFIERS
 
 if TYPE_CHECKING:
-    from .ws_server import WsServer
-    from .actions import Actions
+    from .deck import Deck
+    from .keys import Keys
     from .spotify_ctrl import SpotifyCtrl
+    from .ws_server import WsServer
 
 # ── Palette ───────────────────────────────────────────────────────────────────
-BG          = "#08080f"
-SURFACE     = "#111119"
-SURFACE2    = "#1a1a28"
-BORDER      = "#1f1f30"
-ACCENT      = "#6d28d9"
-ACCENT_HI   = "#7c3aed"
-TEXT        = "#e5e7eb"
-MUTED       = "#6b7280"
-SUCCESS     = "#10b981"
-DANGER      = "#ef4444"
+BG       = kf.CANVAS
+RAIL_BG  = "#060608"
+PANEL_BG = "#0D0D11"
+LINE     = "#1C1C22"
+FIELD    = "#15151A"
+ACCENT   = kf.VIOLET
+TEXT     = kf.TEXT
+MUTED    = kf.MUTED
+DANGER   = "#F43F5E"
+SUCCESS  = kf.OK
 
-FONT_TITLE  = ("Segoe UI", 22, "bold")
-FONT_LABEL  = ("Segoe UI", 10)
-FONT_MONO   = ("Consolas", 13)
-FONT_CODE   = ("Consolas", 26, "bold")
-FONT_BODY   = ("Segoe UI", 12)
-FONT_SMALL  = ("Segoe UI", 10)
-FONT_BTN    = ("Segoe UI", 11, "bold")
+MONO     = "JetBrains Mono"
+DISPLAY  = "Anton"
+UI       = "Segoe UI"
 
 ICON = os.path.join(os.path.dirname(__file__), "assets", "dacx.ico")
+PHONE_COLOURS = ("yellow", "pink", "blue", "green", "orange")
+KINDS = [("App", "app"), ("PC", "pc"), ("Shortcut", "shortcut"),
+         ("Brightness", "brightness"), ("Page", "page")]
 
 
 def _use_dacx_icon(win):
@@ -50,40 +67,30 @@ def _use_dacx_icon(win):
         pass
 
 
-def _card(parent, **kw) -> ctk.CTkFrame:
-    return ctk.CTkFrame(
-        parent,
-        fg_color=SURFACE,
-        corner_radius=12,
-        border_width=1,
-        border_color=BORDER,
-        **kw,
-    )
-
-
-def _section_label(parent, text: str):
-    ctk.CTkLabel(
-        parent, text=text.upper(),
-        font=("Segoe UI", 9, "bold"),
-        text_color=MUTED,
-    ).pack(anchor="w", padx=16, pady=(12, 0))
+def _caps(parent, text: str, color: str = MUTED) -> ctk.CTkLabel:
+    return ctk.CTkLabel(parent, text=text.upper(), font=(MONO, 10, "bold"),
+                        text_color=color, anchor="w")
 
 
 # ── App window ────────────────────────────────────────────────────────────────
 class AppWindow(ctk.CTk):
-    def __init__(self, server: "WsServer", actions: "Actions", spotify: "SpotifyCtrl",
-                 start_hidden: bool = False):
+    W, H = 1120, 660
+    RAIL, PANEL = 56, 340
+
+    def __init__(self, server: "WsServer", actions, spotify: "SpotifyCtrl",
+                 deck: "Deck", keys: "Keys", start_hidden: bool = False):
+        kf.load_fonts_for_tk()
         super().__init__(fg_color=BG)
         self._server  = server
-        self._actions = actions
         self._spotify = spotify
+        self._deck    = deck
+        self._keys    = keys
 
         self.title("Dacx")
         _use_dacx_icon(self)
-        w, h = 480, 720
-        x = (self.winfo_screenwidth() - w) // 2
-        y = max(0, (self.winfo_screenheight() - h) // 2)
-        self.geometry(f"{w}x{h}+{x}+{y}")
+        x = (self.winfo_screenwidth() - self.W) // 2
+        y = max(0, (self.winfo_screenheight() - self.H) // 2)
+        self.geometry(f"{self.W}x{self.H}+{x}+{y}")
         self.resizable(False, False)
         self.overrideredirect(True)   # frameless
         self._drag_x = self._drag_y = 0
@@ -95,11 +102,29 @@ class AppWindow(ctk.CTk):
         if start_hidden:
             self.attributes("-alpha", 0.0)
 
-        self._build()
-        self._load_initial_state()
+        # Canvas state
+        self._sel: Optional[int] = None         # selected slot
+        self._hover: Optional[int] = None
+        self._rects: list[tuple[int, int, int]] = []   # slot → (x, y, size)
+        self._images: dict = {}                 # rendered keys, by what they show
+        self._press: Optional[tuple] = None     # (slot, x, y) of a mouse press
+        self._dragging = False
+        self._drop: Optional[int] = None
+        self._ghost = None
+        self._grid = deck.phone_grid
+        self._mic_muted: dict[str, bool] = {}
+        # Phones on the canvas: client id → name, colour, slot, when it pressed.
+        self._cursors: dict[str, dict] = {}
+        self._flash: dict[int, float] = {}      # slot → when a phone pressed it
+        self._recording = False
+        self._held: set[int] = set()
+        self._label_after = None
 
-        # Periodic refresh
-        self._poll_system()
+        self._build()
+        self._show_pc_panel()
+        self._draw()
+
+        self._tick()
         self._poll_spotify()
 
         # A frameless Tk window gets no taskbar button on Windows and Tk won't
@@ -138,8 +163,6 @@ class AppWindow(ctk.CTk):
         # Tk refuses iconify() on a frameless window; ask Windows directly.
         ctypes.windll.user32.ShowWindow(self._hwnd(), 6)   # SW_MINIMIZE
 
-    # ── Drag support (frameless window) ───────────────────────────────────────
-
     def _start_drag(self, e):
         self._drag_x = e.x_root - self.winfo_x()
         self._drag_y = e.y_root - self.winfo_y()
@@ -147,168 +170,560 @@ class AppWindow(ctk.CTk):
     def _do_drag(self, e):
         self.geometry(f"+{e.x_root - self._drag_x}+{e.y_root - self._drag_y}")
 
-    # ── Layout ────────────────────────────────────────────────────────────────
+    # ── Layout: rail, canvas, panel ───────────────────────────────────────────
 
     def _build(self):
-        # ── Title bar ─────────────────────────────────────────────────────────
-        tbar = ctk.CTkFrame(self, fg_color=SURFACE, corner_radius=0, height=46,
-                            border_width=0)
-        tbar.pack(fill="x")
-        tbar.pack_propagate(False)
-        tbar.bind("<ButtonPress-1>",   self._start_drag)
-        tbar.bind("<B1-Motion>",       self._do_drag)
+        W, H, R, P = self.W, self.H, self.RAIL, self.PANEL
 
-        ctk.CTkLabel(
-            tbar, text="DACX",
-            font=("Segoe UI", 14, "bold"), text_color=ACCENT_HI,
-        ).pack(side="left", padx=(16, 4), pady=12)
-        ctk.CTkLabel(
-            tbar, text="desktop",
-            font=FONT_SMALL, text_color=MUTED,
-        ).pack(side="left", pady=12)
+        # The rail, as on the phone: the mark, the page name, the link light.
+        self._rail = tk.Canvas(self, width=R, height=H, bg=RAIL_BG, highlightthickness=0)
+        self._rail.place(x=0, y=0)
+        for i, c in enumerate((ACCENT, "#1E1E25", "#1E1E25", "#1E1E25")):
+            x0, y0 = 13 + (i % 2) * 17, 16 + (i // 2) * 17
+            self._rail.create_rectangle(x0, y0, x0 + 13, y0 + 13, fill=c, outline="")
+        self._rail.create_text(R // 2, 96, text="DECK", angle=90, anchor="e",
+                               font=(MONO, 10, "bold"), fill=TEXT)
+        self._rail_dot = self._rail.create_oval(R // 2 - 4, H - 30, R // 2 + 4, H - 22,
+                                                fill=MUTED, outline="")
+        self._rail_count = self._rail.create_text(R // 2, H - 46, text="0",
+                                                  font=(MONO, 10, "bold"), fill=MUTED)
+        self._rail.bind("<ButtonPress-1>", self._start_drag)
+        self._rail.bind("<B1-Motion>", self._do_drag)
 
-        ctk.CTkButton(
-            tbar, text="✕", width=30, height=28,
-            fg_color="transparent", hover_color=DANGER,
-            text_color=MUTED, font=("Segoe UI", 13),
-            command=self._on_close,
-        ).pack(side="right", padx=(0, 6), pady=9)
+        # The canvas, with the deck on it.
+        self._cv = tk.Canvas(self, width=W - R - P, height=H, bg=BG, highlightthickness=0)
+        self._cv.place(x=R, y=0)
+        self._cv.bind("<ButtonPress-1>", self._on_press)
+        self._cv.bind("<B1-Motion>", self._on_motion)
+        self._cv.bind("<ButtonRelease-1>", self._on_release)
+        self._cv.bind("<Motion>", self._on_hover)
+        self._cv.bind("<Leave>", lambda e: self._set_hover(None))
 
-        ctk.CTkButton(
-            tbar, text="—", width=30, height=28,
-            fg_color="transparent", hover_color=SURFACE2,
-            text_color=MUTED, font=("Segoe UI", 13),
-            command=self._minimize,
-        ).pack(side="right", pady=9)
+        # The panel: this PC, or the selected slot.
+        tk.Frame(self, width=1, height=H, bg=LINE).place(x=W - P, y=0)
+        self._panel = ctk.CTkFrame(self, fg_color=PANEL_BG, corner_radius=0, width=P - 1, height=H)
+        self._panel.place(x=W - P + 1, y=0)
+        self._panel.pack_propagate(False)
+        bar = ctk.CTkFrame(self._panel, fg_color="transparent", height=34)
+        bar.pack(fill="x")
+        bar.bind("<ButtonPress-1>", self._start_drag)
+        bar.bind("<B1-Motion>", self._do_drag)
+        for text, cmd, hover in (("✕", self._on_close, DANGER), ("—", self._minimize, LINE)):
+            ctk.CTkButton(bar, text=text, width=30, height=26, corner_radius=4,
+                          fg_color="transparent", hover_color=hover, text_color=MUTED,
+                          font=(UI, 12), command=cmd).pack(side="right", padx=(0, 4), pady=(6, 0))
+        self._body = ctk.CTkFrame(self._panel, fg_color="transparent")
+        self._body.pack(fill="both", expand=True, padx=22, pady=(0, 18))
 
-        # ── Scrollable body ───────────────────────────────────────────────────
-        self._scroll = ctk.CTkScrollableFrame(
-            self, fg_color=BG, corner_radius=0,
-            scrollbar_button_color=SURFACE2,
-            scrollbar_button_hover_color=ACCENT,
-        )
-        self._scroll.pack(fill="both", expand=True)
+        self.bind("<Delete>", self._on_delete_key)
+        self.bind("<BackSpace>", self._on_delete_key)
+        self.bind("<Escape>", lambda e: self._select(None))
+        self.bind("<KeyPress>", self._on_key_down, add="+")
+        self.bind("<KeyRelease>", self._on_key_up, add="+")
 
-        self._build_connection()
-        self._build_devices()
-        self._build_system()
-        self._build_spotify()
-        self._build_apps()
+    def _clear_body(self):
+        if self._label_after:
+            self.after_cancel(self._label_after)
+            self._label_after = None
+        self._recording = False
+        for w in self._body.winfo_children():
+            w.destroy()
 
-    # ── Connection card ───────────────────────────────────────────────────────
+    # ── The canvas ────────────────────────────────────────────────────────────
 
-    def _build_connection(self):
+    def _geometry(self):
+        """Where each slot goes: the phone's grid, centred, keys up to 120 px."""
+        cols, rows = self._grid
+        cw, ch = self.W - self.RAIL - self.PANEL, self.H
+        gap, side, top = 10, 56, 92
+        size = int(min((cw - 2 * side - gap * (cols - 1)) / cols,
+                       (ch - top - 64 - gap * (rows - 1)) / rows, 120))
+        fw, fh = cols * size + (cols - 1) * gap, rows * size + (rows - 1) * gap
+        x0, y0 = (cw - fw) // 2, top + (ch - top - 64 - fh) // 2
+        return cols, rows, size, gap, x0, y0, fw, fh
+
+    def _key_image(self, key: Optional[dict], size: int, hover: bool):
+        if key is None:
+            sig = ("empty", size, hover)
+            if sig not in self._images:
+                self._images[sig] = ImageTk.PhotoImage(kf.empty_slot(size, hover))
+            return self._images[sig]
+        from .deck import public_key
+        pub = public_key(key)
+        muted = self._mic_muted.get(key["id"], False)
+        icon = self._keys.icon(key) if key["kind"] == "app" else None
+        sig = (repr(sorted(pub.items())), size, muted, bool(icon))
+        if sig not in self._images:
+            if len(self._images) > 300:
+                self._images.clear()
+            self._images[sig] = ImageTk.PhotoImage(kf.render(pub, size, icon, mic_muted=muted))
+        return self._images[sig]
+
+    def _draw(self):
+        cv = self._cv
+        cv.delete("all")
+        cw, ch = self.W - self.RAIL - self.PANEL, self.H
+        for x in range(0, cw, 24):
+            cv.create_line(x, 0, x, ch, fill=kf.GRID)
+        for y in range(0, ch, 24):
+            cv.create_line(0, y, cw, y, fill=kf.GRID)
+
+        cols, rows, size, gap, x0, y0, fw, fh = self._geometry()
+        slots = self._deck.slots()
+        clients = self._server.get_clients()
+        who = clients[-1]["name"] if clients else None
+        # A design tool's frame name, over its top-left corner.
+        title = cv.create_text(x0, y0 - 18, anchor="sw", font=(MONO, 10, "bold"), fill=TEXT,
+                               text=f"DECK  {cols} × {rows}")
+        cv.create_text(cv.bbox(title)[2] + 14, y0 - 18, anchor="sw", font=(MONO, 9), fill=MUTED,
+                       text=f"as {who} lays it out" if who else "as your phone lays it out")
+
+        self._rects = []
+        for i in range(cols * rows):
+            x, y = x0 + (i % cols) * (size + gap), y0 + (i // cols) * (size + gap)
+            self._rects.append((x, y, size))
+            key = slots[i] if i < len(slots) else None
+            img = self._key_image(key, size, hover=(i == self._hover and not self._dragging))
+            cv.create_image(x, y, image=img, anchor="nw")
+
+        hidden = sum(1 for k in slots[cols * rows:] if k)
+        if hidden:
+            cv.create_text(x0, y0 + fh + 22, anchor="nw", font=(MONO, 9), fill=kf.WARN,
+                           text=f"{hidden} more key{'s' if hidden > 1 else ''} past the last slot "
+                                f"this phone shows")
+
+        now = time.monotonic()
+        for slot, at in list(self._flash.items()):
+            if now - at < 0.7 and slot < len(self._rects):
+                self._selection(slot, ACCENT)
+            elif now - at >= 0.7:
+                del self._flash[slot]
+        if self._sel is not None and self._sel < len(self._rects):
+            self._selection(self._sel, ACCENT, tag=self._sel_tag(slots))
+        if self._dragging and self._drop is not None:
+            x, y, s = self._rects[self._drop]
+            cv.create_rectangle(x - 4, y - 4, x + s + 4, y + s + 4, outline=ACCENT, dash=(4, 3), width=1)
+
+        for c in self._cursors.values():
+            if c["slot"] is not None and c["slot"] < len(self._rects):
+                x, y, s = self._rects[c["slot"]]
+                cv.create_image(x + s - 6, y + s - 8, image=c["image"], anchor="nw")
+
+    def _sel_tag(self, slots) -> str:
+        key = slots[self._sel] if self._sel < len(slots) else None
+        if not key:
+            return "EMPTY"
+        return {"app": "APP", "pc": "PC", "shortcut": "SHORTCUT",
+                "brightness": "BRIGHTNESS", "page": "PAGE"}.get(key["kind"], "KEY")
+
+    def _selection(self, slot: int, color: str, tag: Optional[str] = None):
+        """A selected layer: thin box just outside the key, square handles."""
+        cv = self._cv
+        x, y, s = self._rects[slot]
+        o, h = 5, 7
+        cv.create_rectangle(x - o, y - o, x + s + o, y + s + o, outline=color, width=1.5)
+        for hx, hy in ((x - o, y - o), (x + s + o, y - o), (x - o, y + s + o), (x + s + o, y + s + o)):
+            cv.create_rectangle(hx - h // 2, hy - h // 2, hx + h // 2 + 1, hy + h // 2 + 1,
+                                fill=color, outline="")
+        if tag:
+            tw = len(tag) * 7 + 10
+            cx = x + s / 2
+            cv.create_rectangle(cx - tw / 2, y + s + o + 8, cx + tw / 2, y + s + o + 26, fill=color, outline="")
+            cv.create_text(cx, y + s + o + 17, text=tag, font=(MONO, 9, "bold"), fill="#FFFFFF")
+
+    def _slot_at(self, x: int, y: int) -> Optional[int]:
+        for i, (sx, sy, s) in enumerate(self._rects):
+            if sx <= x < sx + s and sy <= y < sy + s:
+                return i
+        return None
+
+    # ── Mouse on the canvas ───────────────────────────────────────────────────
+
+    def _set_hover(self, slot):
+        if slot != self._hover:
+            self._hover = slot
+            self._cv.configure(cursor="hand2" if slot is not None else "")
+            self._draw()
+
+    def _on_hover(self, e):
+        if not self._dragging:
+            self._set_hover(self._slot_at(e.x, e.y))
+
+    def _on_press(self, e):
+        self._cv.focus_set()
+        self._press = (self._slot_at(e.x, e.y), e.x, e.y)
+        self._dragging = False
+
+    def _on_motion(self, e):
+        if not self._press:
+            return
+        src, px, py = self._press
+        slots = self._deck.slots()
+        if src is None or src >= len(slots) or slots[src] is None:
+            return
+        if not self._dragging and abs(e.x - px) + abs(e.y - py) < 6:
+            return
+        self._dragging = True
+        self._drop = self._slot_at(e.x, e.y)
+        self._draw()
+        _, _, s = self._rects[src]
+        img = self._key_image(slots[src], s, hover=False)
+        self._cv.create_image(e.x - s // 2, e.y - s // 2, image=img, anchor="nw")
+
+    def _on_release(self, e):
+        if not self._press:
+            return
+        src = self._press[0]
+        self._press = None
+        if self._dragging:
+            self._dragging = False
+            dst, self._drop = self._drop, None
+            if dst is not None and dst != src:
+                self._deck.move(src, dst)
+                self._select(dst)
+                return
+            self._draw()
+            return
+        self._select(src)
+
+    def _on_delete_key(self, e):
+        if self._sel is None or isinstance(self.focus_get(), (tk.Entry, ctk.CTkEntry)):
+            return
+        if self._key_in(self._sel):
+            self._apply(self._sel, None)
+
+    # ── Selecting ─────────────────────────────────────────────────────────────
+
+    def _key_in(self, slot: int) -> Optional[dict]:
+        slots = self._deck.slots()
+        return slots[slot] if slot is not None and slot < len(slots) else None
+
+    def _select(self, slot: Optional[int]):
+        self._sel = slot
+        if slot is None:
+            self._show_pc_panel()
+        else:
+            self._show_slot_panel(slot)
+        self._draw()
+
+    def _apply(self, slot: int, key: Optional[dict]) -> bool:
+        """Saves the slot. The deck pushes the change to the phones."""
+        try:
+            self._deck.put(slot, key)
+        except ValueError as e:
+            self._error(str(e))
+            return False
+        self._show_slot_panel(slot)
+        self._draw()
+        return True
+
+    def _error(self, text: str):
+        if getattr(self, "_err", None) and self._err.winfo_exists():
+            self._err.configure(text=text)
+
+    # ── Panel: the selected slot ──────────────────────────────────────────────
+
+    def _show_slot_panel(self, slot: int, kind: Optional[str] = None):
+        self._clear_body()
+        key = self._key_in(slot)
+        kind = kind or (key["kind"] if key else None)
+        cols = self._grid[0]
+        b = self._body
+
+        head = ctk.CTkFrame(b, fg_color="transparent")
+        head.pack(fill="x", pady=(6, 0))
+        _caps(head, f"Slot {slot + 1:02d}", TEXT).pack(side="left")
+        _caps(head, f"row {slot // cols + 1} · col {slot % cols + 1}").pack(side="right")
+        ctk.CTkLabel(b, text=(key["label"] if key else "Empty slot"), font=(UI, 20, "bold"),
+                     text_color=TEXT, anchor="w").pack(fill="x", pady=(10, 14))
+
+        _caps(b, "What it does").pack(fill="x")
+        seg = ctk.CTkSegmentedButton(
+            b, values=[k for k, _ in KINDS], font=(UI, 11), height=30,
+            fg_color=FIELD, selected_color=ACCENT, selected_hover_color=ACCENT,
+            unselected_color=FIELD, unselected_hover_color=LINE, text_color=TEXT,
+            command=lambda v: self._show_slot_panel(slot, dict(KINDS)[v]))
+        seg.pack(fill="x", pady=(6, 14))
+        if kind:
+            seg.set(next(k for k, v in KINDS if v == kind))
+
+        area = ctk.CTkFrame(b, fg_color="transparent")
+        area.pack(fill="x")
+        same = key if key and key["kind"] == kind else None
+        if kind == "app":
+            self._app_fields(area, slot, same)
+        elif kind == "pc":
+            self._choice_fields(area, slot, same, "action",
+                                [(v, k) for k, v in PC_ACTIONS.items()], {"kind": "pc"})
+        elif kind == "page":
+            self._choice_fields(area, slot, same, "page",
+                                [(v, k) for k, v in PAGES.items()], {"kind": "page"})
+        elif kind == "shortcut":
+            self._shortcut_fields(area, slot, same)
+        elif kind == "brightness":
+            if not same:
+                self.after(0, lambda: self._apply(slot, {"kind": "brightness"}))
+            ctk.CTkLabel(area, text="On the phone: hold the key, then turn it.\nA quick tap dims the screen.",
+                         font=(UI, 12), text_color=MUTED, justify="left", anchor="w").pack(fill="x")
+
+        if same:
+            self._label_and_colour(b, slot, same)
+            ctk.CTkButton(b, text="Remove key", height=30, corner_radius=4, fg_color="transparent",
+                          border_width=1, border_color=LINE, hover_color=DANGER, text_color=MUTED,
+                          font=(UI, 11), command=lambda: self._apply(slot, None)
+                          ).pack(fill="x", side="bottom")
+        self._err = ctk.CTkLabel(b, text="", font=(MONO, 10), text_color=kf.WARN,
+                                 anchor="w", justify="left", wraplength=290)
+        self._err.pack(fill="x", pady=(10, 0))
+
+    def _label_and_colour(self, b, slot: int, key: dict):
+        _caps(b, "Label").pack(fill="x", pady=(16, 0))
+        entry = ctk.CTkEntry(b, height=32, corner_radius=4, fg_color=FIELD, border_color=LINE,
+                             text_color=TEXT, font=(UI, 12))
+        entry.insert(0, key["label"])
+        entry.pack(fill="x", pady=(6, 0))
+
+        def save_label():
+            self._label_after = None
+            text = entry.get().strip()
+            if text and text != key["label"]:
+                self._deck.put(slot, {**key, "label": text})
+                self._draw()
+
+        def later(_e=None):
+            if self._label_after:
+                self.after_cancel(self._label_after)
+            self._label_after = self.after(500, save_label)
+
+        entry.bind("<KeyRelease>", later)
+        entry.bind("<Return>", lambda e: save_label())
+
+        _caps(b, "Colour").pack(fill="x", pady=(14, 0))
+        row = ctk.CTkFrame(b, fg_color="transparent")
+        row.pack(fill="x", pady=(6, 0))
+        for name, fill in kf.FILLS.items():
+            ctk.CTkButton(row, text="", width=28, height=28, corner_radius=4, fg_color=fill,
+                          hover_color=fill, border_width=2,
+                          border_color=TEXT if key["color"] == name else fill,
+                          command=lambda n=name: self._apply(slot, {**key, "color": n})
+                          ).pack(side="left", padx=(0, 8))
+
+    def _choice_fields(self, area, slot, key, field, choices, base):
+        grid = ctk.CTkFrame(area, fg_color="transparent")
+        grid.pack(fill="x")
+        for i, (text, value) in enumerate(choices):
+            on = bool(key and key.get(field) == value)
+            ctk.CTkButton(grid, text=text, height=34, corner_radius=4,
+                          fg_color=ACCENT if on else FIELD, hover_color=ACCENT if on else LINE,
+                          text_color=TEXT, font=(UI, 12),
+                          command=lambda v=value: self._apply(
+                              slot, {**(key or {}), **base, field: v,
+                                     "label": "" if not key or key.get(field) != v else key["label"]})
+                          ).grid(row=i // 2, column=i % 2, sticky="ew", padx=(0, 6), pady=(0, 6))
+        grid.columnconfigure((0, 1), weight=1)
+
+    def _app_fields(self, area, slot, key):
+        _caps(area, "Program").pack(fill="x")
+        row = ctk.CTkFrame(area, fg_color="transparent")
+        row.pack(fill="x", pady=(6, 0))
+        path = ctk.CTkEntry(row, height=32, corner_radius=4, fg_color=FIELD, border_color=LINE,
+                            text_color=TEXT, font=(MONO, 10), placeholder_text=r"C:\…\app.exe")
+        if key:
+            path.insert(0, key["path"])
+        path.pack(side="left", fill="x", expand=True)
+
+        def use(p: str, label: str = ""):
+            p = p.strip()
+            if not p:
+                return
+            new = {**(key or {}), "kind": "app", "path": p}
+            if not key or key.get("path") != p:
+                new["label"] = label
+            self._apply(slot, new)
+
+        path.bind("<Return>", lambda e: use(path.get()))
+
+        def browse():
+            p = filedialog.askopenfilename(parent=self, title="Choose a program",
+                                           filetypes=[("Programs", "*.exe *.lnk *.bat *.cmd"), ("All files", "*.*")])
+            if p:
+                use(os.path.normpath(p))
+
+        ctk.CTkButton(row, text="Browse", width=70, height=32, corner_radius=4, fg_color=FIELD,
+                      hover_color=LINE, text_color=TEXT, font=(UI, 11), command=browse
+                      ).pack(side="left", padx=(6, 0))
+
+        # The quickest way: pick one of the programs open right now.
+        _caps(area, "Open now").pack(fill="x", pady=(14, 0))
+        box = ctk.CTkFrame(area, fg_color="transparent")
+        box.pack(fill="x", pady=(6, 0))
+        from .keys import top_windows
+        seen, n = set(), 0
+        mine = os.path.normcase(os.path.abspath(sys.executable))
+        try:
+            running = top_windows()
+        except Exception:
+            running = []
+        for _, p in running:
+            name = os.path.splitext(os.path.basename(p))[0]
+            low = os.path.normcase(p)
+            if low in seen or low == mine or name.lower() in ("applicationframehost", "pythonw", "python"):
+                continue
+            seen.add(low)
+            ctk.CTkButton(box, text=name, height=28, corner_radius=14, fg_color=FIELD,
+                          hover_color=LINE, text_color=TEXT, font=(MONO, 10),
+                          command=lambda p=p, name=name: use(p, name)
+                          ).grid(row=n // 3, column=n % 3, sticky="ew", padx=(0, 6), pady=(0, 6))
+            n += 1
+            if n == 9:
+                break
+        box.columnconfigure((0, 1, 2), weight=1)
+
+    # ── Shortcut recording ────────────────────────────────────────────────────
+
+    def _shortcut_fields(self, area, slot, key):
+        _caps(area, "Keys").pack(fill="x")
+        self._combo = ctk.CTkLabel(area, text=self._combo_of(key) if key else "None yet",
+                                   font=(MONO, 18, "bold"), text_color=TEXT if key else MUTED, anchor="w")
+        self._combo.pack(fill="x", pady=(6, 10))
+        self._rec_btn = ctk.CTkButton(area, text="Record", height=34, corner_radius=4,
+                                      fg_color=ACCENT, hover_color=ACCENT, text_color="#FFFFFF",
+                                      font=(UI, 12, "bold"),
+                                      command=lambda: self._start_recording(slot, key))
+        self._rec_btn.pack(fill="x")
+
+    @staticmethod
+    def _combo_of(key: dict) -> str:
+        from .deck import combo_text
+        return combo_text(key["keys"])
+
+    def _start_recording(self, slot, key):
+        self._recording = (slot, key)
+        self._held = set()
+        self.focus_force()
+        self._cv.focus_set()
+        self._rec_btn.configure(text="Press the keys now · Esc to stop")
+        self._combo.configure(text="…", text_color=ACCENT)
+
+    def _on_key_down(self, e):
+        if not self._recording:
+            return
+        vk = e.keycode
+        if vk == 0x1B:                      # Esc
+            slot, key = self._recording
+            self._show_slot_panel(slot, "shortcut")
+            return "break"
+        if vk in MODIFIERS:
+            self._held.add(vk)
+            return "break"
+        slot, key = self._recording
+        self._recording = False
+        # Left and right modifiers are kept as the plain one: either works.
+        plain = {0xA0: 0x10, 0xA1: 0x10, 0xA2: 0x11, 0xA3: 0x11, 0xA4: 0x12, 0xA5: 0x12, 0x5C: 0x5B}
+        mods = sorted({plain.get(m, m) for m in self._held}, key=[0x11, 0x12, 0x10, 0x5B].index)
+        new = {**(key or {}), "kind": "shortcut", "keys": mods + [vk]}
+        if key and key.get("label") == self._combo_of(key):
+            new["label"] = ""               # a label that was the old combination follows it
+        self._apply(slot, new)
+        return "break"
+
+    def _on_key_up(self, e):
+        self._held.discard(e.keycode)
+
+    # ── Panel: this PC (pairing, phones, Spotify) ─────────────────────────────
+
+    def _show_pc_panel(self):
+        self._clear_body()
+        b = self._body
         info = self._server.get_info()
 
-        card = _card(self._scroll)
-        card.pack(fill="x", padx=12, pady=(10, 0))
-        _section_label(card, "Connection")
+        _caps(b, "This PC").pack(fill="x", pady=(6, 0))
+        ctk.CTkLabel(b, text=socket.gethostname(), font=(UI, 20, "bold"), text_color=TEXT,
+                     anchor="w").pack(fill="x", pady=(6, 0))
+        ctk.CTkLabel(b, text=f"{info['ip']} : {info['port']}", font=(MONO, 11), text_color=MUTED,
+                     anchor="w").pack(fill="x")
 
-        body = ctk.CTkFrame(card, fg_color="transparent")
-        body.pack(fill="x", padx=16, pady=(4, 14))
-        body.columnconfigure(0, weight=1)
-
-        # Info rows
-        rows = ctk.CTkFrame(body, fg_color="transparent")
-        rows.grid(row=0, column=0, sticky="nsew")
-
-        def _row(label, value, value_font=FONT_MONO, value_color=TEXT):
-            r = ctk.CTkFrame(rows, fg_color="transparent")
-            r.pack(fill="x", pady=2)
-            ctk.CTkLabel(r, text=label, font=FONT_SMALL, text_color=MUTED,
-                         width=40, anchor="w").pack(side="left")
-            return ctk.CTkLabel(r, text=value, font=value_font,
-                                text_color=value_color, anchor="w")
-
-        _row("IP",   info["ip"]).pack(side="left")
-        _row("PORT", str(info["port"])).pack(side="left")
-
-        code_lbl = _row("CODE", self._fmt_code(info["code"]),
-                        value_font=FONT_CODE, value_color=ACCENT_HI)
-        code_lbl.pack(side="left")
-        self._code_lbl = code_lbl
-
-        # Status pill
-        self._server_pill = ctk.CTkLabel(
-            rows, text="● Online",
-            font=FONT_SMALL, text_color=SUCCESS,
-        )
-        self._server_pill.pack(anchor="w", pady=(6, 0))
-
-        ctk.CTkLabel(rows,
-                     text="Scan the QR or enter the code in Dacx Mobile. Each code pairs one phone.",
-                     font=FONT_SMALL, text_color=MUTED,
-                     wraplength=200, justify="left",
-                     ).pack(anchor="w", pady=(4, 0))
-
-        # QR code
-        qr_frame = ctk.CTkFrame(body, fg_color="transparent")
-        qr_frame.grid(row=0, column=1, padx=(12, 0), sticky="n")
-        self._qr_label = ctk.CTkLabel(qr_frame, text="")
-        self._qr_label.pack()
+        _caps(b, "Pairing code").pack(fill="x", pady=(18, 0))
+        self._code_lbl = ctk.CTkLabel(b, text=self._fmt_code(info["code"]), font=(DISPLAY, 52),
+                                      text_color=ACCENT, anchor="w")
+        self._code_lbl.pack(fill="x")
+        row = ctk.CTkFrame(b, fg_color="transparent")
+        row.pack(fill="x", pady=(4, 0))
+        self._qr_label = ctk.CTkLabel(row, text="", width=128, height=128)
+        self._qr_label.pack(side="left")
         threading.Thread(target=self._render_qr, args=(info,), daemon=True).start()
+        ctk.CTkLabel(row, text="Scan it in Dacx Mobile,\nor type the code.\n\nEach code pairs\none phone.",
+                     font=(UI, 11), text_color=MUTED, justify="left", anchor="nw"
+                     ).pack(side="left", fill="y", padx=(14, 0))
 
-    def _fmt_code(self, code: str) -> str:
+        self._phones_head = _caps(b, "Phones")
+        self._phones_head.pack(fill="x", pady=(18, 0))
+        self._device_list = ctk.CTkFrame(b, fg_color="transparent")
+        self._device_list.pack(fill="x", pady=(6, 0))
+        self._refresh_devices()
+
+        _caps(b, "Spotify").pack(fill="x", pady=(18, 0))
+        sp = ctk.CTkFrame(b, fg_color="transparent")
+        sp.pack(fill="x", pady=(6, 0))
+        self._sp_line = ctk.CTkLabel(sp, text="Not linked", font=(MONO, 10), text_color=MUTED,
+                                     anchor="w", justify="left", wraplength=200)
+        self._sp_line.pack(side="left", fill="x", expand=True)
+        self._sp_btn = ctk.CTkButton(sp, text="Connect", width=86, height=28, corner_radius=4,
+                                     fg_color=FIELD, hover_color=LINE, text_color=TEXT,
+                                     font=(UI, 11), command=self._open_spotify_dialog)
+        self._sp_btn.pack(side="right")
+        self._update_spotify_ui(getattr(self, "_sp_status", None))
+
+    @staticmethod
+    def _fmt_code(code: str) -> str:
         return f"{code[:3]} {code[3:]}"
 
     def show_pairing_code(self):
         """A code pairs one phone, and wrong codes lock pairing with a new
         one, so the code and QR on screen are redrawn when it changes."""
-        info = self._server.get_info()
-        self._code_lbl.configure(text=self._fmt_code(info["code"]))
-        threading.Thread(target=self._render_qr, args=(info,), daemon=True).start()
+        if getattr(self, "_code_lbl", None) and self._code_lbl.winfo_exists():
+            info = self._server.get_info()
+            self._code_lbl.configure(text=self._fmt_code(info["code"]))
+            threading.Thread(target=self._render_qr, args=(info,), daemon=True).start()
         self._refresh_devices()
 
     def _render_qr(self, info: dict):
         uri = f"dacx://{info['ip']}:{info['port']}?code={info['code']}"
-        img = qrcode.make(uri, error_correction=qrcode.constants.ERROR_CORRECT_M)
-        img = img.resize((150, 150), Image.LANCZOS)
-        ctk_img = ctk.CTkImage(img, size=(150, 150))
-        self.after(0, lambda: self._qr_label.configure(image=ctk_img))
+        img = qrcode.make(uri, error_correction=qrcode.constants.ERROR_CORRECT_M, border=2)
+        img = img.convert("RGB").resize((128, 128), Image.NEAREST)
+        ctk_img = ctk.CTkImage(img, size=(128, 128))
 
-    # ── Devices card ──────────────────────────────────────────────────────────
-
-    def _build_devices(self):
-        card = _card(self._scroll)
-        card.pack(fill="x", padx=12, pady=(10, 0))
-
-        hdr = ctk.CTkFrame(card, fg_color="transparent")
-        hdr.pack(fill="x", padx=16, pady=(12, 0))
-        _section_label(hdr, "Devices")
-        self._device_badge = ctk.CTkLabel(
-            hdr, text=" 0 ", font=FONT_SMALL,
-            fg_color=ACCENT, corner_radius=10, text_color="white",
-        )
-        self._device_badge.pack(side="right", pady=(2, 0))
-
-        self._device_list = ctk.CTkFrame(card, fg_color="transparent")
-        self._device_list.pack(fill="x", padx=16, pady=(6, 14))
-        self._refresh_devices()
+        def show():
+            if getattr(self, "_qr_label", None) and self._qr_label.winfo_exists():
+                self._qr_label.configure(image=ctk_img)
+        self.after(0, show)
 
     def on_client_connected(self, info: dict):
         self._refresh_devices()
 
     def on_client_disconnected(self, cid: str):
+        self._cursors.pop(cid, None)
         self._refresh_devices()
+        self._draw()
 
     def _refresh_devices(self):
         """Every paired phone, lit while connected, with Forget for a lost
         one. A phone from before keys is listed only while connected."""
         clients = self._server.get_clients()
+        self._rail.itemconfigure(self._rail_dot, fill=SUCCESS if clients else MUTED)
+        self._rail.itemconfigure(self._rail_count, text=str(len(clients)),
+                                 fill=TEXT if clients else MUTED)
+        if not (getattr(self, "_device_list", None) and self._device_list.winfo_exists()):
+            return
         phones = self._server.pairing.phones()
         online = {c["phone"] for c in clients if c["phone"]}
         for w in self._device_list.winfo_children():
             w.destroy()
-
-        self._device_badge.configure(text=f" {len(clients)} ")
-
+        self._phones_head.configure(text=f"PHONES · {len(clients)} ONLINE")
         if not phones and not clients:
-            ctk.CTkLabel(
-                self._device_list, text="No phones paired yet",
-                font=FONT_SMALL, text_color=MUTED,
-            ).pack(anchor="w")
+            ctk.CTkLabel(self._device_list, text="None paired yet", font=(MONO, 10),
+                         text_color=MUTED, anchor="w").pack(fill="x")
             return
-
         for p in phones:
             self._device_row(p["name"], p["id"] in online, forget=p["id"])
         for c in clients:
@@ -316,202 +731,31 @@ class AppWindow(ctk.CTk):
                 self._device_row(c["name"], True, detail=c["ip"])
 
     def _device_row(self, name: str, connected: bool, forget: str = None, detail: str = None):
-        row = ctk.CTkFrame(self._device_list, fg_color=SURFACE2, corner_radius=8)
-        row.pack(fill="x", pady=3)
+        row = ctk.CTkFrame(self._device_list, fg_color="transparent")
+        row.pack(fill="x", pady=1)
         ctk.CTkLabel(row, text="●", text_color=SUCCESS if connected else MUTED,
-                     font=FONT_SMALL).pack(side="left", padx=(10, 4), pady=8)
-        ctk.CTkLabel(row, text=name, font=FONT_BODY,
-                     text_color=TEXT).pack(side="left", pady=8)
+                     font=(UI, 10), width=14).pack(side="left")
+        ctk.CTkLabel(row, text=name, font=(UI, 12), text_color=TEXT).pack(side="left", padx=(4, 0))
         if forget:
-            ctk.CTkButton(
-                row, text="Forget", width=64, height=26,
-                fg_color="transparent", hover_color=DANGER,
-                text_color=MUTED, font=FONT_SMALL,
-                command=lambda: self._forget(forget),
-            ).pack(side="right", padx=8)
+            ctk.CTkButton(row, text="Forget", width=60, height=24, corner_radius=4,
+                          fg_color="transparent", hover_color=DANGER, text_color=MUTED,
+                          font=(UI, 10), command=lambda: self._forget(forget)).pack(side="right")
         elif detail:
-            ctk.CTkLabel(row, text=detail, font=FONT_MONO,
-                         text_color=MUTED).pack(side="right", padx=10, pady=8)
+            ctk.CTkLabel(row, text=detail, font=(MONO, 10), text_color=MUTED).pack(side="right")
 
     def _forget(self, phone_id: str):
         self._server.forget_phone(phone_id)
         self._refresh_devices()
 
-    # ── System card (volume + brightness) ─────────────────────────────────────
-
-    def _build_system(self):
-        card = _card(self._scroll)
-        card.pack(fill="x", padx=12, pady=(10, 0))
-        _section_label(card, "System")
-
-        inner = ctk.CTkFrame(card, fg_color="transparent")
-        inner.pack(fill="x", padx=16, pady=(6, 14))
-
-        self._vol_slider, self._vol_val   = self._bar_row(inner, "Volume")
-        self._bright_slider, self._bright_val = self._bar_row(inner, "Brightness")
-
-    def _bar_row(self, parent, label: str):
-        row = ctk.CTkFrame(parent, fg_color="transparent")
-        row.pack(fill="x", pady=5)
-
-        ctk.CTkLabel(row, text=label, font=FONT_SMALL, text_color=MUTED,
-                     width=70, anchor="w").pack(side="left")
-
-        slider = ctk.CTkSlider(
-            row, from_=0, to=100, width=260,
-            button_color=ACCENT_HI, button_hover_color=ACCENT,
-            progress_color=ACCENT, fg_color=SURFACE2,
-        )
-        slider.pack(side="left", padx=(0, 8))
-        slider.set(50)
-
-        val_lbl = ctk.CTkLabel(row, text="50%", font=FONT_MONO,
-                               text_color=TEXT, width=38, anchor="e")
-        val_lbl.pack(side="left")
-        return slider, val_lbl
-
-    def _update_volume(self, pct: int):
-        self._vol_slider.set(pct)
-        self._vol_val.configure(text=f"{pct}%")
-
-    def _update_brightness(self, pct: int):
-        self._bright_slider.set(pct)
-        self._bright_val.configure(text=f"{pct}%")
-
-    # ── Spotify card ──────────────────────────────────────────────────────────
-
-    def _build_spotify(self):
-        card = _card(self._scroll)
-        card.pack(fill="x", padx=12, pady=(10, 0))
-
-        hdr = ctk.CTkFrame(card, fg_color="transparent")
-        hdr.pack(fill="x", padx=16, pady=(12, 0))
-        ctk.CTkLabel(hdr, text="SPOTIFY", font=("Segoe UI", 9, "bold"),
-                     text_color=MUTED).pack(side="left")
-        self._sp_btn = ctk.CTkButton(
-            hdr, text="Connect", width=80, height=26,
-            fg_color=ACCENT, hover_color=ACCENT_HI,
-            font=FONT_BTN, command=self._open_spotify_dialog,
-        )
-        self._sp_btn.pack(side="right")
-
-        # Disconnected state
-        self._sp_disc = ctk.CTkLabel(
-            card,
-            text="Link your Spotify account to control playback from your phone.",
-            font=FONT_SMALL, text_color=MUTED,
-            wraplength=400, justify="left",
-        )
-        self._sp_disc.pack(anchor="w", padx=16, pady=(6, 14))
-
-        # Now-playing state (hidden by default)
-        self._sp_row = ctk.CTkFrame(card, fg_color="transparent")
-        self._sp_art   = ctk.CTkLabel(self._sp_row, text="", width=52, height=52)
-        self._sp_art.pack(side="left", padx=(0, 10))
-
-        info_col = ctk.CTkFrame(self._sp_row, fg_color="transparent")
-        info_col.pack(side="left", fill="x", expand=True)
-        self._sp_track  = ctk.CTkLabel(info_col, text="—", font=FONT_BODY,
-                                       text_color=TEXT, anchor="w")
-        self._sp_track.pack(anchor="w")
-        self._sp_artist = ctk.CTkLabel(info_col, text="—", font=FONT_SMALL,
-                                       text_color=MUTED, anchor="w")
-        self._sp_artist.pack(anchor="w")
-        self._sp_state  = ctk.CTkLabel(info_col, text="—", font=FONT_SMALL,
-                                       text_color=ACCENT_HI, anchor="w")
-        self._sp_state.pack(anchor="w")
-        self._sp_row_pad = card   # parent for pack/unpack
+    # ── Spotify link ──────────────────────────────────────────────────────────
 
     def _open_spotify_dialog(self):
         SpotifyDialog(self, self._spotify, self._on_spotify_authed)
 
     def _on_spotify_authed(self):
-        self._sp_btn.configure(text="Reconnect")
-        self._poll_spotify()
-
-    def _update_spotify_ui(self, status):
-        if not status or not status.get("track"):
-            self._sp_row.pack_forget()
-            self._sp_disc.pack(anchor="w", padx=16, pady=(6, 14))
-            return
-
-        self._sp_disc.pack_forget()
-        self._sp_row.pack(fill="x", padx=16, pady=(6, 14))
-        self._sp_track.configure(text=status["track"])
-        self._sp_artist.configure(text=status["artist"])
-        self._sp_state.configure(
-            text="▶ Playing" if status.get("playing") else "⏸ Paused"
-        )
-        self._sp_btn.configure(text="Reconnect")
-
-        art_url = status.get("albumArt")
-        if art_url:
-            threading.Thread(target=self._load_album_art,
-                             args=(art_url,), daemon=True).start()
-
-    def _load_album_art(self, url: str):
-        try:
-            import urllib.request
-            with urllib.request.urlopen(url, timeout=5) as r:
-                data = r.read()
-            img = Image.open(io.BytesIO(data)).resize((52, 52), Image.LANCZOS)
-            ctk_img = ctk.CTkImage(img, size=(52, 52))
-            self.after(0, lambda: self._sp_art.configure(image=ctk_img, text=""))
-        except Exception:
-            pass
-
-    # ── App shortcuts card ────────────────────────────────────────────────────
-
-    def _build_apps(self):
-        card = _card(self._scroll)
-        card.pack(fill="x", padx=12, pady=(10, 14))
-
-        hdr = ctk.CTkFrame(card, fg_color="transparent")
-        hdr.pack(fill="x", padx=16, pady=(12, 0))
-        ctk.CTkLabel(hdr, text="APP SHORTCUTS", font=("Segoe UI", 9, "bold"),
-                     text_color=MUTED).pack(side="left")
-        ctk.CTkButton(
-            hdr, text="Manage", width=70, height=26,
-            fg_color=SURFACE2, hover_color=ACCENT,
-            font=FONT_BTN, text_color=MUTED,
-            command=self._open_apps_dialog,
-        ).pack(side="right")
-
-        self._apps_grid = ctk.CTkFrame(card, fg_color="transparent")
-        self._apps_grid.pack(fill="x", padx=16, pady=(8, 14))
-        self._render_apps_grid()
-
-    def _render_apps_grid(self):
-        for w in self._apps_grid.winfo_children():
-            w.destroy()
-        apps = self._actions.get_apps()
-        cols = 4
-        for i, app in enumerate(apps):
-            chip = ctk.CTkFrame(self._apps_grid, fg_color=SURFACE2,
-                                corner_radius=8, width=90, height=54)
-            chip.grid(row=i // cols, column=i % cols, padx=3, pady=3, sticky="nsew")
-            chip.grid_propagate(False)
-            ctk.CTkLabel(chip, text=app["label"], font=FONT_SMALL,
-                         text_color=MUTED, wraplength=82,
-                         justify="center").place(relx=.5, rely=.5, anchor="center")
-
-    def _open_apps_dialog(self):
-        AppsDialog(self, self._actions, self._render_apps_grid)
-
-    # ── Polling ───────────────────────────────────────────────────────────────
-
-    def _load_initial_state(self):
-        threading.Thread(target=self._fetch_system, daemon=True).start()
-
-    def _poll_system(self):
-        threading.Thread(target=self._fetch_system, daemon=True).start()
-        self.after(8_000, self._poll_system)
-
-    def _fetch_system(self):
-        vol    = self._actions.get_volume()
-        bright = self._actions.get_brightness()
-        self.after(0, lambda: self._update_volume(vol))
-        self.after(0, lambda: self._update_brightness(bright))
+        if getattr(self, "_sp_btn", None) and self._sp_btn.winfo_exists():
+            self._sp_btn.configure(text="Reconnect")
+        threading.Thread(target=self._fetch_spotify, daemon=True).start()
 
     def _poll_spotify(self):
         threading.Thread(target=self._fetch_spotify, daemon=True).start()
@@ -519,9 +763,70 @@ class AppWindow(ctk.CTk):
 
     def _fetch_spotify(self):
         status = self._spotify.get_status()
-        self.after(0, lambda: self._update_spotify_ui(status))
+        linked = self._spotify.is_connected()
+        self.after(0, lambda: self._update_spotify_ui(status, linked))
 
-    # ── Window close → minimise ───────────────────────────────────────────────
+    def _update_spotify_ui(self, status, linked: Optional[bool] = None):
+        self._sp_status = status
+        if not (getattr(self, "_sp_line", None) and self._sp_line.winfo_exists()):
+            return
+        if linked is not None:
+            self._sp_linked = linked
+        linked = getattr(self, "_sp_linked", False)
+        self._sp_btn.configure(text="Reconnect" if linked else "Connect")
+        if status and status.get("track"):
+            state = "▶" if status.get("playing") else "❚❚"
+            self._sp_line.configure(text=f"{state}  {status['track']}\n    {status.get('artist', '')}",
+                                    text_color=TEXT)
+        else:
+            self._sp_line.configure(text="Linked" if linked else "Not linked", text_color=MUTED)
+
+    # ── Phones on the canvas ──────────────────────────────────────────────────
+
+    def phone_pressed(self, phone: dict, msg: dict, result: dict):
+        """A phone used a key: its cursor moves there and the key flashes."""
+        t = msg.get("type")
+        slots = self._deck.slots()
+        ids = [k["id"] if k else None for k in slots]
+
+        def slot_of(pred):
+            return next((i for i, k in enumerate(slots) if k and pred(k)), None)
+
+        if t == "press":
+            slot = ids.index(msg.get("keyId")) if msg.get("keyId") in ids else None
+        elif t == "brightness" and msg.get("action") == "set":
+            slot = slot_of(lambda k: k["kind"] == "brightness")
+        else:
+            return
+        cid = phone["id"]
+        c = self._cursors.get(cid)
+        if c is None:
+            colour = PHONE_COLOURS[len(self._cursors) % len(PHONE_COLOURS)]
+            c = self._cursors[cid] = {"name": phone["name"], "colour": colour,
+                                     "image": ImageTk.PhotoImage(kf.cursor(phone["name"], colour)),
+                                     "slot": None}
+        c["slot"] = slot
+        if slot is None:
+            return
+        if isinstance(result.get("micMuted"), bool):
+            self._mic_muted[msg.get("keyId")] = result["micMuted"]
+        self._flash[slot] = time.monotonic()
+        self._draw()
+        self.after(750, self._draw)
+
+    # ── Ticking ───────────────────────────────────────────────────────────────
+
+    def _tick(self):
+        """Once a second: a phone in the other orientation is a new grid."""
+        if self._deck.phone_grid != self._grid:
+            self._grid = self._deck.phone_grid
+            # The selected slot's row and column moved with the grid.
+            if self._sel is not None and not self._recording:
+                self._show_slot_panel(self._sel)
+            self._draw()
+        self.after(1000, self._tick)
+
+    # ── Window close → tray ───────────────────────────────────────────────────
 
     def _on_close(self):
         # The server runs on either way, for the phone.
@@ -536,10 +841,9 @@ class AppWindow(ctk.CTk):
         self._bring_to_front()
 
     def show_pairing(self):
-        """The window, scrolled to the code and QR."""
+        """The window, with this PC's code and QR in the panel."""
         self._bring_to_front()
-        self._scroll._parent_canvas.yview_moveto(0.0)
-        self.show_pairing_code()
+        self._select(None)
 
     def no_tray(self):
         """The tray icon couldn't start. The window stays on screen, and
@@ -554,7 +858,7 @@ class AppWindow(ctk.CTk):
 
 class SpotifyDialog(ctk.CTkToplevel):
     def __init__(self, parent, spotify: "SpotifyCtrl", on_success):
-        super().__init__(parent, fg_color=SURFACE)
+        super().__init__(parent, fg_color=PANEL_BG)
         self._spotify    = spotify
         self._on_success = on_success
 
@@ -565,23 +869,22 @@ class SpotifyDialog(ctk.CTkToplevel):
         self.after(250, lambda: _use_dacx_icon(self))
 
         ctk.CTkLabel(self, text="Connect Spotify",
-                     font=FONT_TITLE, text_color=TEXT).pack(pady=(20, 4))
+                     font=(UI, 22, "bold"), text_color=TEXT).pack(pady=(20, 4))
         ctk.CTkLabel(
             self,
             text=(
                 "Create a Spotify app at developer.spotify.com\n"
                 "and set redirect URI: http://127.0.0.1:8888/callback"
             ),
-            font=FONT_SMALL, text_color=MUTED, justify="center",
+            font=(UI, 10), text_color=MUTED, justify="center",
         ).pack(pady=(0, 16))
 
-        ctk.CTkLabel(self, text="Client ID", font=FONT_SMALL,
+        ctk.CTkLabel(self, text="Client ID", font=(UI, 10),
                      text_color=MUTED, anchor="w").pack(fill="x", padx=24)
-        self._id_entry = ctk.CTkEntry(self, placeholder_text="Paste Client ID",
-                                      height=36)
+        self._id_entry = ctk.CTkEntry(self, placeholder_text="Paste Client ID", height=36)
         self._id_entry.pack(fill="x", padx=24, pady=(2, 10))
 
-        ctk.CTkLabel(self, text="Client Secret", font=FONT_SMALL,
+        ctk.CTkLabel(self, text="Client Secret", font=(UI, 10),
                      text_color=MUTED, anchor="w").pack(fill="x", padx=24)
         self._sec_entry = ctk.CTkEntry(self, placeholder_text="Paste Client Secret",
                                        show="•", height=36)
@@ -589,14 +892,11 @@ class SpotifyDialog(ctk.CTkToplevel):
 
         btns = ctk.CTkFrame(self, fg_color="transparent")
         btns.pack(fill="x", padx=24)
-        ctk.CTkButton(btns, text="Cancel", fg_color=SURFACE2,
-                      hover_color=BORDER, font=FONT_BTN,
-                      command=self.destroy).pack(side="left", expand=True, padx=(0, 4))
-        self._auth_btn = ctk.CTkButton(
-            btns, text="Authorize",
-            fg_color=ACCENT, hover_color=ACCENT_HI, font=FONT_BTN,
-            command=self._do_auth,
-        )
+        ctk.CTkButton(btns, text="Cancel", fg_color=FIELD, hover_color=LINE,
+                      font=(UI, 11, "bold"), command=self.destroy
+                      ).pack(side="left", expand=True, padx=(0, 4))
+        self._auth_btn = ctk.CTkButton(btns, text="Authorize", fg_color=ACCENT, hover_color=ACCENT,
+                                       font=(UI, 11, "bold"), command=self._do_auth)
         self._auth_btn.pack(side="left", expand=True, padx=(4, 0))
 
     def _do_auth(self):
@@ -616,92 +916,3 @@ class SpotifyDialog(ctk.CTkToplevel):
             self.after(0, lambda: self._auth_btn.configure(
                 text=f"Failed: {e}", state="normal"
             ))
-
-
-# ── App shortcuts manager dialog ──────────────────────────────────────────────
-
-class AppsDialog(ctk.CTkToplevel):
-    def __init__(self, parent, actions: "Actions", on_save):
-        super().__init__(parent, fg_color=SURFACE)
-        self._actions  = actions
-        self._on_save  = on_save
-        self._rows: list[dict] = []
-
-        self.title("App Shortcuts")
-        self.geometry("460x460")
-        self.resizable(False, False)
-        self.grab_set()
-        self.after(250, lambda: _use_dacx_icon(self))
-
-        ctk.CTkLabel(self, text="App Shortcuts",
-                     font=FONT_TITLE, text_color=TEXT).pack(pady=(20, 4))
-        ctk.CTkLabel(self, text="These apps appear as buttons in Dacx Mobile.",
-                     font=FONT_SMALL, text_color=MUTED).pack(pady=(0, 10))
-
-        self._list_frame = ctk.CTkScrollableFrame(self, fg_color=SURFACE2,
-                                                   corner_radius=8, height=280)
-        self._list_frame.pack(fill="x", padx=20, pady=(0, 8))
-
-        import copy
-        self._apps = copy.deepcopy(actions.get_apps())
-        self._render_rows()
-
-        ctk.CTkButton(self, text="+ Add App", fg_color="transparent",
-                      border_width=1, border_color=BORDER,
-                      hover_color=SURFACE2, text_color=MUTED,
-                      font=FONT_BTN, command=self._add_row).pack(fill="x", padx=20)
-
-        btns = ctk.CTkFrame(self, fg_color="transparent")
-        btns.pack(fill="x", padx=20, pady=12)
-        ctk.CTkButton(btns, text="Cancel", fg_color=SURFACE2,
-                      hover_color=BORDER, font=FONT_BTN,
-                      command=self.destroy).pack(side="left", expand=True, padx=(0, 4))
-        ctk.CTkButton(btns, text="Save", fg_color=ACCENT,
-                      hover_color=ACCENT_HI, font=FONT_BTN,
-                      command=self._save).pack(side="left", expand=True, padx=(4, 0))
-
-    def _render_rows(self):
-        for w in self._list_frame.winfo_children():
-            w.destroy()
-        self._rows = []
-        for app in self._apps:
-            self._add_rendered_row(app)
-
-    def _add_row(self):
-        self._apps.append({"id": f"app_{len(self._apps)}", "label": "", "path": ""})
-        self._render_rows()
-
-    def _add_rendered_row(self, app: dict):
-        row = ctk.CTkFrame(self._list_frame, fg_color="transparent")
-        row.pack(fill="x", pady=4)
-
-        lbl_e = ctk.CTkEntry(row, placeholder_text="Label", width=100, height=32)
-        lbl_e.insert(0, app.get("label", ""))
-        lbl_e.pack(side="left", padx=(0, 6))
-
-        path_e = ctk.CTkEntry(row, placeholder_text=r"C:\path\app.exe", height=32)
-        path_e.insert(0, app.get("path", ""))
-        path_e.pack(side="left", expand=True, fill="x", padx=(0, 6))
-
-        self._rows.append({"id": app["id"], "label": lbl_e, "path": path_e})
-
-        ctk.CTkButton(
-            row, text="✕", width=28, height=28,
-            fg_color="transparent", hover_color=DANGER,
-            text_color=MUTED, font=("Segoe UI", 12),
-            command=lambda r=row, idx=len(self._rows) - 1: self._remove(r, idx),
-        ).pack(side="left")
-
-    def _remove(self, row_widget, idx: int):
-        row_widget.destroy()
-        self._rows.pop(idx)
-
-    def _save(self):
-        updated = [
-            {"id": r["id"], "label": r["label"].get().strip(), "path": r["path"].get().strip()}
-            for r in self._rows
-            if r["label"].get().strip() and r["path"].get().strip()
-        ]
-        self._actions.save_apps(updated)
-        self._on_save()
-        self.destroy()

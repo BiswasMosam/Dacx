@@ -65,6 +65,9 @@ class WsServer:
         self.on_command:    Optional[Callable] = None
         self.on_connect:    Optional[Callable] = None
         self.on_disconnect: Optional[Callable] = None
+        # After each command that worked: (the phone, the message, the
+        # reply). The PC window shows a phone's presses on its deck.
+        self.on_activity:   Optional[Callable] = None
 
     # ── Public helpers ────────────────────────────────────────────────────────
 
@@ -216,6 +219,12 @@ class WsServer:
                         await ws.send(json.dumps({"type": "result", **(result or {}), "id": req_id}))
                     except Exception as e:
                         await ws.send(json.dumps({"type": "error", "message": str(e), "id": req_id}))
+                        continue
+                    if self.on_activity:
+                        try:
+                            self.on_activity(dict(info), msg, result or {})
+                        except Exception as e:   # the window's problem, not the phone's
+                            print(f"[Dacx] {e!r}")
 
         except ConnectionClosed:
             pass
